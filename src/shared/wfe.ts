@@ -3420,8 +3420,8 @@ export type AgentSpecDisplay = {
 export type AgentOperation = keyof AgentActionDisplays;
 
 // Where a local install's Assistant runs, and its helpers: GET and PATCH
-// .../agent/runtime, POST .../agent/host-pairings and
-// .../agent/hosts/{id}:revoke. The owner's only (PERMISSION_DENIED
+// .../agent/runtime, POST .../agent/host-pairings, POST .../agent/grok-login
+// and .../agent/hosts/{id}:revoke. The owner's only (PERMISSION_DENIED
 // otherwise); hosted Helix answers FAILED_PRECONDITION, reason
 // FOUNDRY_AGENT_HOSTS_LOCAL_ONLY.
 
