@@ -226,7 +226,7 @@ func TestRestrictedMembersTalkToFounder(t *testing.T) {
 
 	t.Run("cards, the runtime and helpers stay refused", func(t *testing.T) {
 		refused := []protoreflect.Name{"ExecuteFoundryAgentAction", "RefreshFoundryAgentAction", "DismissFoundryAgentAction", "GetFoundryAgentRuntime",
-			"UpdateFoundryAgentRuntime", "CreateFoundryAgentHostPairing", "RevokeFoundryAgentHost"}
+			"UpdateFoundryAgentRuntime", "CreateFoundryAgentHostPairing", "RevokeFoundryAgentHost", "StartFoundryAgentGrokLogin"}
 		seen := 0
 		for _, m := range servedMethods(t) {
 			if !slices.Contains(refused, m.Name()) {

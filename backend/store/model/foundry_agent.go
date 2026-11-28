@@ -18,16 +18,18 @@ const (
 	// FoundryAgentRuntimeAPI is Foundry's own foundry-agent-worker, on the
 	// workspace's model provider.
 	FoundryAgentRuntimeAPI FoundryAgentRuntime = "api"
-	// FoundryAgentRuntimeClaudeCode and FoundryAgentRuntimeCodex are a helper
-	// on a local install's machine driving a CLI its owner signed in to.
+	// FoundryAgentRuntimeClaudeCode, FoundryAgentRuntimeCodex and
+	// FoundryAgentRuntimeGrok are a helper on a local install's machine
+	// driving a CLI its owner signed in to.
 	FoundryAgentRuntimeClaudeCode FoundryAgentRuntime = "claude_code"
 	FoundryAgentRuntimeCodex      FoundryAgentRuntime = "codex"
+	FoundryAgentRuntimeGrok       FoundryAgentRuntime = "grok"
 )
 
 // Valid reports a runtime of the closed set.
 func (r FoundryAgentRuntime) Valid() bool {
 	switch r {
-	case FoundryAgentRuntimeAPI, FoundryAgentRuntimeClaudeCode, FoundryAgentRuntimeCodex:
+	case FoundryAgentRuntimeAPI, FoundryAgentRuntimeClaudeCode, FoundryAgentRuntimeCodex, FoundryAgentRuntimeGrok:
 		return true
 	}
 	return false
@@ -36,7 +38,7 @@ func (r FoundryAgentRuntime) Valid() bool {
 // Subscription reports a helper's runtime: its turns run on a CLI its
 // owner signed in to, and spend nothing of the workspace's budget.
 func (r FoundryAgentRuntime) Subscription() bool {
-	return r == FoundryAgentRuntimeClaudeCode || r == FoundryAgentRuntimeCodex
+	return r == FoundryAgentRuntimeClaudeCode || r == FoundryAgentRuntimeCodex || r == FoundryAgentRuntimeGrok
 }
 
 // FoundryAgentThreadKind is what a thread is: a closed set.

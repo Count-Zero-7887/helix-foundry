@@ -4,7 +4,7 @@
 // calls Foundry's tools itself, at /mcp, with the turn's hxr_ token.
 
 /** A runtime a helper runs: the CLI it drives. */
-export type Runtime = "claude_code" | "codex";
+export type Runtime = "claude_code" | "codex" | "grok";
 
 /**
  * What a runtime's CLI is signed in to, as the helper last found it
@@ -18,6 +18,8 @@ export type Account =
       state: "signed_in";
       subscription?: string;
       version?: string;
+      /** Model ids a Grok CLI listed. */
+      models?: string[];
     }
   | { runtime: Runtime; state: "signed_out" | "unknown"; version?: string };
 
@@ -40,6 +42,8 @@ export type Turn = {
   prompt: string;
   /** The CLI session the thread's last turn ended in. */
   resume?: string;
+  /** The workspace's Grok model; absent is the CLI's default. */
+  model?: string;
   /** The thread's earlier turns in words, for a CLI that lost its session. */
   history?: string;
 };
@@ -159,7 +163,11 @@ export class Foundry {
 
   /** Says this helper runs, what it offers and what its CLIs are signed in to: who it is to Foundry. */
   async hello(runtimes: Runtime[], version: string, accounts: Account[]) {
-    const out = await this.call<{ host_id: string; name: string }>(
+    const out = await this.call<{
+      host_id: string;
+      name: string;
+      grok_login_id?: string;
+    }>(
       "/agent-host/hello",
       { runtimes, version, accounts },
     );
@@ -172,20 +180,35 @@ export class Foundry {
     return out;
   }
 
-  /** Waits up to 25 s for a turn: undefined when none came. */
+  /**
+   * Waits up to 25 s for a turn. A pending Grok device sign-in is named in
+   * grok_login_id so the helper starts it once; both are absent when nothing
+   * came (204).
+   */
   async claim(
     runtimes: Runtime[],
     version: string,
     accounts: Account[],
     signal?: AbortSignal,
-  ): Promise<Turn | undefined> {
+  ): Promise<{ turn?: Turn; grok_login_id?: string }> {
     return (
-      await this.call<{ turn: Turn }>(
+      (await this.call<{ turn?: Turn; grok_login_id?: string }>(
         "/agent-host/claim",
         { runtimes, version, accounts },
         signal,
-      )
-    )?.turn;
+      )) ?? {}
+    );
+  }
+
+  /** Posts a device sign-in's link and code, or how it ended. The code is not logged. */
+  async grokLogin(body: {
+    id: string;
+    verification_url?: string;
+    user_code?: string;
+    status?: string;
+    detail?: string;
+  }): Promise<void> {
+    await this.call("/agent-host/grok-login", body);
   }
 
   /** Extends the claim's lease: when it lapses next. Past the turn's wall time, Foundry ends it (wall_time). */

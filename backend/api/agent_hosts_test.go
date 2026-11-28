@@ -23,6 +23,7 @@ type agentHosts struct {
 	runtimes map[string]foundryagent.RuntimeSetting
 	hosts    []foundryagent.Host
 	revoked  []string
+	login    *foundryagent.GrokLogin
 }
 
 const macID = "01JAAAAAAAAAAAAAAAAAAAAAAA"
@@ -51,7 +52,7 @@ func (h *agentHosts) AgentRuntime(_ context.Context, ws string) (foundryagent.Ru
 }
 
 // SetAgentRuntime keeps codex's confirmation as the directory does.
-func (h *agentHosts) SetAgentRuntime(_ context.Context, ws string, r foundrymodel.FoundryAgentRuntime, confirm bool) (foundryagent.RuntimeSetting, error) {
+func (h *agentHosts) SetAgentRuntime(_ context.Context, ws string, r foundrymodel.FoundryAgentRuntime, confirm bool, grokModel *string) (foundryagent.RuntimeSetting, error) {
 	set := h.runtimes[ws]
 	if set.CodexConfirmedAt == nil && confirm {
 		set.CodexConfirmedAt = ago(0)
@@ -59,9 +60,46 @@ func (h *agentHosts) SetAgentRuntime(_ context.Context, ws string, r foundrymode
 	if r == foundrymodel.FoundryAgentRuntimeCodex && set.CodexConfirmedAt == nil {
 		return foundryagent.RuntimeSetting{}, foundryagent.ErrCodexUnconfirmed
 	}
+	if grokModel != nil {
+		if *grokModel != "" && !foundryagent.ValidGrokModel(*grokModel) {
+			return foundryagent.RuntimeSetting{}, foundryagent.ErrGrokModelInvalid
+		}
+		set.GrokModel = *grokModel
+	}
 	set.Runtime = r
 	h.runtimes[ws] = set
 	return set, nil
+}
+
+func (h *agentHosts) StartGrokLogin(_ context.Context, ws, hostID string) (foundryagent.GrokLogin, error) {
+	for _, host := range h.hosts {
+		if host.ID != hostID {
+			continue
+		}
+		runs := false
+		for _, r := range host.Runtimes {
+			if r == foundrymodel.FoundryAgentRuntimeGrok {
+				runs = true
+			}
+		}
+		if host.RevokedAt != nil || !host.Online(time.Now()) || !runs {
+			return foundryagent.GrokLogin{}, foundryagent.ErrGrokHostUnavailable
+		}
+		login := foundryagent.GrokLogin{
+			ID: "01GROKLOGIN00000000000001", HostID: hostID, WorkspaceID: ws,
+			Status: foundryagent.GrokLoginPending, ExpiresAt: time.Now().Add(foundryagent.GrokLoginTTL),
+		}
+		h.login = &login
+		return login, nil
+	}
+	return foundryagent.GrokLogin{}, foundrystore.ErrNotFound
+}
+
+func (h *agentHosts) ActiveGrokLogin(_ context.Context, ws string) (foundryagent.GrokLogin, bool, error) {
+	if h.login == nil || h.login.WorkspaceID != ws {
+		return foundryagent.GrokLogin{}, false, nil
+	}
+	return *h.login, true, nil
 }
 
 // set makes r a workspace's runtime, codex confirmed.
@@ -168,6 +206,36 @@ func TestGetAndUpdateTheRuntime(t *testing.T) {
 	again, err := f.s.UpdateFoundryAgentRuntime(personCtx, &foundryv1.UpdateFoundryAgentRuntimeRequest{WorkspaceId: "ws-1", Runtime: "codex"})
 	require.NoError(t, err)
 	assert.Equal(t, confirmed.GetRuntime().GetCodexConfirmedAt().AsTime(), again.GetRuntime().GetCodexConfirmedAt().AsTime())
+
+	picked, err := f.s.UpdateFoundryAgentRuntime(personCtx, &foundryv1.UpdateFoundryAgentRuntimeRequest{
+		WorkspaceId: "ws-1", Runtime: "grok", SetGrokModel: true, GrokModel: "grok-4",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "grok", picked.GetRuntime().GetRuntime())
+	assert.Equal(t, "grok-4", picked.GetRuntime().GetGrokModel())
+	assert.Equal(t, foundryagent.MinGrokVersion, picked.GetRuntime().GetGrokMinVersion())
+	_, err = f.s.UpdateFoundryAgentRuntime(personCtx, &foundryv1.UpdateFoundryAgentRuntimeRequest{
+		WorkspaceId: "ws-1", Runtime: "grok", SetGrokModel: true, GrokModel: "not a model",
+	})
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+}
+
+func TestAGrokSignInIsShownUntilItExpires(t *testing.T) {
+	f, hosts := withHosts(t)
+	_, err := f.s.StartFoundryAgentGrokLogin(personCtx, &foundryv1.StartFoundryAgentGrokLoginRequest{WorkspaceId: "ws-1", HostId: macID})
+	assert.Equal(t, "FOUNDRY_AGENT_HOST_OFFLINE", reasonOf(err), "Ada's Mac runs Claude Code, not Grok")
+	_, err = f.s.StartFoundryAgentGrokLogin(personCtx, &foundryv1.StartFoundryAgentGrokLoginRequest{WorkspaceId: "ws-1", HostId: "nope"})
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+
+	hosts.hosts = []foundryagent.Host{{ID: macID, Name: "Ada's Mac", LastSeenAt: ago(0),
+		Runtimes: []foundrymodel.FoundryAgentRuntime{foundrymodel.FoundryAgentRuntimeGrok}}}
+	started, err := f.s.StartFoundryAgentGrokLogin(personCtx, &foundryv1.StartFoundryAgentGrokLoginRequest{WorkspaceId: "ws-1", HostId: macID})
+	require.NoError(t, err)
+	assert.Equal(t, "pending", started.GetLogin().GetStatus())
+	got, err := f.s.GetFoundryAgentRuntime(personCtx, &foundryv1.GetFoundryAgentRuntimeRequest{WorkspaceId: "ws-1"})
+	require.NoError(t, err)
+	assert.Equal(t, started.GetLogin().GetId(), got.GetRuntime().GetGrokLogin().GetId())
+	assert.Empty(t, got.GetRuntime().GetGrokLogin().GetUserCode(), "a code isn't shown until the helper posts one")
 }
 
 func TestAHelpersCodexAccountSaysItsVersion(t *testing.T) {

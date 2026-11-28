@@ -706,6 +706,8 @@ describe("where Founder runs", () => {
         online: [],
         codexConfirmedAt: null,
         codexMinVersion: "0.169.0",
+        grokModel: "",
+        grokMinVersion: "0.2.101",
       },
     });
     expect((await at("PATCH", `${A}/runtime`, { runtime: "x" })).status).toBe(
@@ -718,6 +720,17 @@ describe("where Founder runs", () => {
       runtime: "claude_code",
     });
     expect(chosen.body.runtime.runtime).toBe("claude_code");
+    const grok = await at("PATCH", `${A}/runtime`, {
+      runtime: "grok",
+      setGrokModel: true,
+      grokModel: "grok-4",
+    });
+    expect(grok.body.runtime.runtime).toBe("grok");
+    expect(grok.body.runtime.grokModel).toBe("grok-4");
+    expect(
+      (await at("PATCH", `${A}/runtime`, { runtime: "claude_code" })).body
+        .runtime.grokModel,
+    ).toBe("grok-4");
 
     // No helper runs it: nothing is queued.
     const offline = await at("POST", `${A}/turns`, {

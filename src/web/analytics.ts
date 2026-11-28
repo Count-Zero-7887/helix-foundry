@@ -889,7 +889,12 @@ const SECTIONS: readonly AgentSection[] = [
 ];
 const sectionOf = (p: Pending): AgentSection =>
   SECTIONS.find((s) => "section" in p && p.section === s) ?? "none";
-const RUNTIMES: readonly AgentRuntime[] = ["api", "claude_code", "codex"];
+const RUNTIMES: readonly AgentRuntime[] = [
+  "api",
+  "claude_code",
+  "codex",
+  "grok",
+];
 const runtimeOf = (p: Pending): AgentRuntime =>
   RUNTIMES.find((r) => "runtime" in p && p.runtime === r) ?? "api";
 

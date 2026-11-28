@@ -614,6 +614,18 @@
   background: currentColor;
   mask: url("/providers/openai.svg") center / contain no-repeat;
 }
+.ag-mark-grok {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 8px;
+  background: currentColor;
+  color: var(--hf-surface);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
 /* A command to copy, its button over the code's corner. */
 .ag-command {
   position: relative;

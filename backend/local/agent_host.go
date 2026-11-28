@@ -35,8 +35,9 @@ import (
 // The routes, JSON in and out, each with the helper's hxh_ bearer but pair:
 //
 //	POST /agent-host/pair                 {code, name, runtimes, version, platform} → {host_id, token}
-//	POST /agent-host/hello                {runtimes, version, accounts} → {host_id, name}
-//	POST /agent-host/claim                {runtimes, version, accounts} → {turn} within 25 s, or 204
+//	POST /agent-host/hello                {runtimes, version, accounts} → {host_id, name} and, while a device sign-in waits to start, grok_login_id
+//	POST /agent-host/claim                {runtimes, version, accounts} → {turn} within 25 s, or {grok_login_id} when a sign-in waits, or 204
+//	POST /agent-host/grok-login           {id, verification_url, user_code} or {id, status, detail} → 204
 //	POST /agent-host/claims/{claim}/renew  {} → {lease_expires_at}
 //	POST /agent-host/claims/{claim}/text   {step, text, final} → 204
 //	POST /agent-host/claims/{claim}/finish {end, reason, failure, detail, steps, session_id} → 204
@@ -51,7 +52,9 @@ import (
 // accounts says what each runtime's CLI is signed in to, as the helper last
 // found it ([{runtime, state, subscription, version}], agent.HostAccount):
 // the owner sees it in Settings › AI models. A Codex older than
-// agent.MinCodexVersion is offered but not run: no claim leases it a turn.
+// agent.MinCodexVersion, or a Grok older than agent.MinGrokVersion, is
+// offered but not run: no claim leases it a turn. A claimed grok turn
+// also names model, the workspace's Grok model (empty is the CLI's default).
 //
 // Refusals are {"error": {code, message}}: unauthenticated (401: the token
 // is unknown or its helper revoked: pair again), pairing_invalid (404),
@@ -95,6 +98,7 @@ func newAgentHostHandler(dir *directory.Store, turns *agent.Hosts, logger *slog.
 	h.mux.HandleFunc("POST /agent-host/claims/{claim}/text", h.withClaim(h.text))
 	h.mux.HandleFunc("POST /agent-host/claims/{claim}/finish", h.withClaim(h.finish))
 	h.mux.HandleFunc("POST /agent-host/threads/gone", h.withHost(h.gone))
+	h.mux.HandleFunc("POST /agent-host/grok-login", h.withHost(h.grokLogin))
 	return h
 }
 
@@ -196,7 +200,7 @@ func (h *agentHostHandler) pair(w http.ResponseWriter, r *http.Request) {
 	}
 	runtimes, ok := hostRuntimes(req.Runtimes)
 	if !ok {
-		h.refuse(w, invalid("runtimes are claude_code and codex"))
+		h.refuse(w, invalid("runtimes are claude_code, codex or grok"))
 		return
 	}
 	host, token, err := h.dir.PairAgentHost(r.Context(), req.Code, agent.Host{Name: req.Name, Version: req.Version, Platform: req.Platform, Runtimes: runtimes})
@@ -277,7 +281,7 @@ func (h *agentHostHandler) seen(w http.ResponseWriter, r *http.Request, host age
 	}
 	runtimes, ok := hostRuntimes(req.Runtimes)
 	if !ok || len(runtimes) == 0 {
-		h.refuse(w, invalid("runtimes are claude_code and codex, at least one"))
+		h.refuse(w, invalid("runtimes are claude_code, codex or grok, at least one"))
 		return nil, false
 	}
 	runs, err := h.dir.SeeAgentHost(r.Context(), host.ID, runtimes, req.Version, req.Accounts)
@@ -294,9 +298,19 @@ func (h *agentHostHandler) seen(w http.ResponseWriter, r *http.Request, host age
 
 // hello is a helper starting, or its doctor: it is seen, and told who it is.
 func (h *agentHostHandler) hello(w http.ResponseWriter, r *http.Request, host agent.Host) {
-	if _, ok := h.seen(w, r, host); ok {
-		writeHost(w, http.StatusOK, map[string]string{"host_id": host.ID, "name": host.Name})
+	if _, ok := h.seen(w, r, host); !ok {
+		return
 	}
+	body := map[string]string{"host_id": host.ID, "name": host.Name}
+	login, pending, err := h.dir.PendingGrokLogin(r.Context(), host.ID)
+	if err != nil {
+		h.failed(w, r, err)
+		return
+	}
+	if pending {
+		body["grok_login_id"] = login.ID
+	}
+	writeHost(w, http.StatusOK, body)
 }
 
 // claimedTurn is a claimed turn as its helper is told it.
@@ -317,6 +331,8 @@ type claimedTurn struct {
 	Prompt   string `json:"prompt"`
 	Resume   string `json:"resume,omitempty"`
 	History  string `json:"history,omitempty"`
+	// Model is the workspace's Grok model; empty is the CLI's default.
+	Model string `json:"model,omitempty"`
 }
 
 // claim waits up to claimWait for a due turn of a runtime the helper runs,
@@ -362,9 +378,19 @@ func (h *agentHostHandler) claim(w http.ResponseWriter, r *http.Request, host ag
 		case <-r.Context().Done():
 			return
 		case <-wait.C:
-			// Seen again as it leaves: it calls again at once.
+			// Seen again as it leaves: it calls again at once. A sign-in
+			// still waiting to start is named, so the helper starts the
+			// CLI without calling again at once.
 			_ = h.dir.TouchAgentHost(ctx, host.ID)
-			w.WriteHeader(http.StatusNoContent)
+			login, pending, err := h.dir.PendingGrokLogin(ctx, host.ID)
+			switch {
+			case err != nil:
+				h.failed(w, r, err)
+			case pending:
+				writeHost(w, http.StatusOK, map[string]string{"grok_login_id": login.ID})
+			default:
+				w.WriteHeader(http.StatusNoContent)
+			}
 			return
 		case <-ticker.C:
 		}
@@ -392,12 +418,56 @@ func (h *agentHostHandler) claimed(w http.ResponseWriter, r *http.Request, host 
 		h.failed(w, r, err)
 		return
 	}
+	var modelID string
+	if runtime == model.FoundryAgentRuntimeGrok {
+		setting, err := h.dir.AgentRuntime(ctx, turn.Turn.WorkspaceID)
+		if err != nil {
+			if releaseErr := h.turns.Release(ctx, turn.Turn.ID, workerID); releaseErr != nil && !errors.Is(releaseErr, agent.ErrLost) {
+				h.logger.Warn("agent host: give back a turn whose model couldn't be read", "turn", turn.Turn.ID, "err", releaseErr)
+			}
+			h.failed(w, r, err)
+			return
+		}
+		modelID = setting.GrokModel
+	}
 	h.logger.Info("agent host claimed a turn", "host", host.ID, "turn", turn.Turn.ID, "runtime", runtime, "attempt", turn.Turn.Attempts)
 	writeHost(w, http.StatusOK, map[string]claimedTurn{"turn": {
 		ID: turn.Turn.ID, ClaimID: claimID, WorkspaceID: turn.Turn.WorkspaceID, ThreadID: turn.Turn.ThreadID, Runtime: string(runtime), Attempt: turn.Turn.Attempts,
 		Lease: turn.Lease, Deadline: turn.Deadline, MaxSteps: turn.MaxSteps, MCPToken: token,
-		System: turn.System, Prompt: turn.Prompt, Resume: turn.Resume, History: turn.History,
+		System: turn.System, Prompt: turn.Prompt, Resume: turn.Resume, History: turn.History, Model: modelID,
 	}})
+}
+
+type grokLoginRequest struct {
+	ID     string `json:"id"`
+	URL    string `json:"verification_url"`
+	Code   string `json:"user_code"`
+	Status string `json:"status"`
+	Detail string `json:"detail"`
+}
+
+// grokLogin records a device sign-in's link and code, or how it ended. The
+// code is stored for the owner and is not logged.
+func (h *agentHostHandler) grokLogin(w http.ResponseWriter, r *http.Request, host agent.Host) {
+	var req grokLoginRequest
+	if err := decode(r, &req); err != nil {
+		h.refuse(w, invalid("the body is {id, verification_url, user_code} or {id, status, detail}"))
+		return
+	}
+	_, err := h.dir.ReportGrokLogin(r.Context(), host.ID, agent.GrokLoginUpdate{
+		ID: req.ID, URL: req.URL, UserCode: req.Code, Status: req.Status, Detail: req.Detail,
+	})
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		h.refuse(w, invalid("that Grok sign-in isn't open"))
+	case errors.Is(err, agent.ErrGrokLoginInvalid):
+		h.refuse(w, invalid("a Grok sign-in names an https link and a short code, or ends signed_in or failed"))
+	case err != nil:
+		h.failed(w, r, err)
+	default:
+		h.logger.Info("agent host reported a Grok sign-in", "host", host.ID, "login", req.ID, "status", req.Status, "has_code", req.Code != "")
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
 
 // renew extends the claim's lease and its token's life; past the turn's

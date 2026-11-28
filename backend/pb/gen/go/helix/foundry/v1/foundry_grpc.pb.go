@@ -136,6 +136,7 @@ const (
 	FoundryService_UpdateFoundryAgentRuntime_FullMethodName             = "/helix.foundry.v1.FoundryService/UpdateFoundryAgentRuntime"
 	FoundryService_CreateFoundryAgentHostPairing_FullMethodName         = "/helix.foundry.v1.FoundryService/CreateFoundryAgentHostPairing"
 	FoundryService_RevokeFoundryAgentHost_FullMethodName                = "/helix.foundry.v1.FoundryService/RevokeFoundryAgentHost"
+	FoundryService_StartFoundryAgentGrokLogin_FullMethodName            = "/helix.foundry.v1.FoundryService/StartFoundryAgentGrokLogin"
 	FoundryService_ListFoundryDashboards_FullMethodName                 = "/helix.foundry.v1.FoundryService/ListFoundryDashboards"
 	FoundryService_GetFoundryDashboard_FullMethodName                   = "/helix.foundry.v1.FoundryService/GetFoundryDashboard"
 	FoundryService_CreateFoundryDashboard_FullMethodName                = "/helix.foundry.v1.FoundryService/CreateFoundryDashboard"
@@ -419,14 +420,18 @@ type FoundryServiceClient interface {
 	DismissFoundryAgentAction(ctx context.Context, in *DismissFoundryAgentActionRequest, opts ...grpc.CallOption) (*FoundryAgentActionResponse, error)
 	// Where a local install's Assistant runs its new threads' turns: Foundry's
 	// own worker on the workspace's model provider (api), or a helper on the
-	// owner's machine driving the Claude Code or Codex CLI they signed in to
-	// (claude_code, codex), and the helpers paired with the install. A local
+	// owner's machine driving the Claude Code, Codex or Grok CLI they signed
+	// in to (claude_code, codex, grok), and the helpers paired with the
+	// install. A local
 	// install's owner's only: hosted Helix serves none of these
 	// (FAILED_PRECONDITION, reason FOUNDRY_AGENT_HOSTS_LOCAL_ONLY).
 	GetFoundryAgentRuntime(ctx context.Context, in *GetFoundryAgentRuntimeRequest, opts ...grpc.CallOption) (*FoundryAgentRuntimeResponse, error)
 	UpdateFoundryAgentRuntime(ctx context.Context, in *UpdateFoundryAgentRuntimeRequest, opts ...grpc.CallOption) (*FoundryAgentRuntimeResponse, error)
 	CreateFoundryAgentHostPairing(ctx context.Context, in *CreateFoundryAgentHostPairingRequest, opts ...grpc.CallOption) (*FoundryAgentHostPairingResponse, error)
 	RevokeFoundryAgentHost(ctx context.Context, in *RevokeFoundryAgentHostRequest, opts ...grpc.CallOption) (*FoundryAgentHostResponse, error)
+	// StartFoundryAgentGrokLogin asks the named helper, when it next calls, to
+	// run `grok login --device-auth` and report the link and code here.
+	StartFoundryAgentGrokLogin(ctx context.Context, in *StartFoundryAgentGrokLoginRequest, opts ...grpc.CallOption) (*FoundryAgentGrokLoginResponse, error)
 	// Dashboards: tiles of typed queries over ontologies' loads (package
 	// dashboard), which every member of the workspace sees and reads as
 	// themselves through ReadFoundryGraph: a dashboard's page in Foundry is how
@@ -1850,6 +1855,16 @@ func (c *foundryServiceClient) RevokeFoundryAgentHost(ctx context.Context, in *R
 	return out, nil
 }
 
+func (c *foundryServiceClient) StartFoundryAgentGrokLogin(ctx context.Context, in *StartFoundryAgentGrokLoginRequest, opts ...grpc.CallOption) (*FoundryAgentGrokLoginResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(FoundryAgentGrokLoginResponse)
+	err := c.cc.Invoke(ctx, FoundryService_StartFoundryAgentGrokLogin_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *foundryServiceClient) ListFoundryDashboards(ctx context.Context, in *ListFoundryDashboardsRequest, opts ...grpc.CallOption) (*ListFoundryDashboardsResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListFoundryDashboardsResponse)
@@ -2662,14 +2677,18 @@ type FoundryServiceServer interface {
 	DismissFoundryAgentAction(context.Context, *DismissFoundryAgentActionRequest) (*FoundryAgentActionResponse, error)
 	// Where a local install's Assistant runs its new threads' turns: Foundry's
 	// own worker on the workspace's model provider (api), or a helper on the
-	// owner's machine driving the Claude Code or Codex CLI they signed in to
-	// (claude_code, codex), and the helpers paired with the install. A local
+	// owner's machine driving the Claude Code, Codex or Grok CLI they signed
+	// in to (claude_code, codex, grok), and the helpers paired with the
+	// install. A local
 	// install's owner's only: hosted Helix serves none of these
 	// (FAILED_PRECONDITION, reason FOUNDRY_AGENT_HOSTS_LOCAL_ONLY).
 	GetFoundryAgentRuntime(context.Context, *GetFoundryAgentRuntimeRequest) (*FoundryAgentRuntimeResponse, error)
 	UpdateFoundryAgentRuntime(context.Context, *UpdateFoundryAgentRuntimeRequest) (*FoundryAgentRuntimeResponse, error)
 	CreateFoundryAgentHostPairing(context.Context, *CreateFoundryAgentHostPairingRequest) (*FoundryAgentHostPairingResponse, error)
 	RevokeFoundryAgentHost(context.Context, *RevokeFoundryAgentHostRequest) (*FoundryAgentHostResponse, error)
+	// StartFoundryAgentGrokLogin asks the named helper, when it next calls, to
+	// run `grok login --device-auth` and report the link and code here.
+	StartFoundryAgentGrokLogin(context.Context, *StartFoundryAgentGrokLoginRequest) (*FoundryAgentGrokLoginResponse, error)
 	// Dashboards: tiles of typed queries over ontologies' loads (package
 	// dashboard), which every member of the workspace sees and reads as
 	// themselves through ReadFoundryGraph: a dashboard's page in Foundry is how
@@ -3279,6 +3298,9 @@ func (UnimplementedFoundryServiceServer) CreateFoundryAgentHostPairing(context.C
 }
 func (UnimplementedFoundryServiceServer) RevokeFoundryAgentHost(context.Context, *RevokeFoundryAgentHostRequest) (*FoundryAgentHostResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method RevokeFoundryAgentHost not implemented")
+}
+func (UnimplementedFoundryServiceServer) StartFoundryAgentGrokLogin(context.Context, *StartFoundryAgentGrokLoginRequest) (*FoundryAgentGrokLoginResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method StartFoundryAgentGrokLogin not implemented")
 }
 func (UnimplementedFoundryServiceServer) ListFoundryDashboards(context.Context, *ListFoundryDashboardsRequest) (*ListFoundryDashboardsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListFoundryDashboards not implemented")
@@ -5565,6 +5587,24 @@ func _FoundryService_RevokeFoundryAgentHost_Handler(srv interface{}, ctx context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _FoundryService_StartFoundryAgentGrokLogin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StartFoundryAgentGrokLoginRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FoundryServiceServer).StartFoundryAgentGrokLogin(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: FoundryService_StartFoundryAgentGrokLogin_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FoundryServiceServer).StartFoundryAgentGrokLogin(ctx, req.(*StartFoundryAgentGrokLoginRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _FoundryService_ListFoundryDashboards_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListFoundryDashboardsRequest)
 	if err := dec(in); err != nil {
@@ -7097,6 +7137,10 @@ var FoundryService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RevokeFoundryAgentHost",
 			Handler:    _FoundryService_RevokeFoundryAgentHost_Handler,
+		},
+		{
+			MethodName: "StartFoundryAgentGrokLogin",
+			Handler:    _FoundryService_StartFoundryAgentGrokLogin_Handler,
 		},
 		{
 			MethodName: "ListFoundryDashboards",

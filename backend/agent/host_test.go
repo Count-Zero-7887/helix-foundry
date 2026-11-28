@@ -267,6 +267,7 @@ func TestAHelperEndsItsTurnInFoundrysWords(t *testing.T) {
 		{"steps", model.FoundryAgentRuntimeClaudeCode, HostOutcome{End: HostStopped{Reason: StopSteps}, Steps: 20}, model.FoundryAgentTurnDone, StopSteps, ""},
 		{"signed out", model.FoundryAgentRuntimeClaudeCode, HostOutcome{End: HostFailed{Kind: HostSignedOut}}, model.FoundryAgentTurnFailed, StopFailed, "Run claude, then /login"},
 		{"codex signed out", model.FoundryAgentRuntimeCodex, HostOutcome{End: HostFailed{Kind: HostSignedOut}}, model.FoundryAgentTurnFailed, StopFailed, "Run codex login"},
+		{"grok signed out", model.FoundryAgentRuntimeGrok, HostOutcome{End: HostFailed{Kind: HostSignedOut}}, model.FoundryAgentTurnFailed, StopFailed, "Run grok login --device-auth"},
 		{"not installed", model.FoundryAgentRuntimeCodex, HostOutcome{End: HostFailed{Kind: HostNotInstalled}}, model.FoundryAgentTurnFailed, StopFailed, "can't find Codex"},
 		{"rate limited", model.FoundryAgentRuntimeClaudeCode, HostOutcome{End: HostFailed{Kind: HostRateLimited}}, model.FoundryAgentTurnFailed, StopFailed, "usage limit"},
 		{"cli error", model.FoundryAgentRuntimeClaudeCode, HostOutcome{End: HostFailed{Kind: HostCLIError, Detail: "boom\n\nat line 2"}}, model.FoundryAgentTurnFailed, StopFailed,
@@ -591,6 +592,11 @@ func TestACodexOlderThanTheFloorIsntRun(t *testing.T) {
 		assert.Equal(t, outdated, at(v).Outdated(), "%q", v)
 	}
 	assert.False(t, HostAccount{Runtime: claude, State: AccountSignedIn}.Outdated(), "Claude Code has no floor")
+	grok := model.FoundryAgentRuntimeGrok
+	assert.False(t, HostAccount{Runtime: grok, State: AccountSignedIn, Version: MinGrokVersion}.Outdated())
+	assert.True(t, HostAccount{Runtime: grok, State: AccountSignedIn, Version: "0.2.100"}.Outdated())
+	assert.Equal(t, []model.FoundryAgentRuntime{claude}, Runnable([]model.FoundryAgentRuntime{claude, grok},
+		[]HostAccount{{Runtime: grok, State: AccountSignedIn, Version: "0.1.0"}}))
 	both := []model.FoundryAgentRuntime{claude, codex}
 	assert.Equal(t, both, Runnable(both, []HostAccount{at("0.170.0")}))
 	assert.Equal(t, []model.FoundryAgentRuntime{claude}, Runnable(both, []HostAccount{at("0.150.0")}))

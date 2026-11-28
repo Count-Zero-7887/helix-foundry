@@ -1006,6 +1006,7 @@ function lref(ontologyId: string, loadId: string): AgentLoadRef {
 const RUNTIME_ON = {
   claude_code: "your Claude subscription",
   codex: "your ChatGPT subscription (Codex)",
+  grok: "your Grok account",
 } as const;
 
 // A helper's turn runs on its CLI, as the backend names it.
@@ -1015,6 +1016,7 @@ const started: Step = (c) => ({
     {
       claude_code: "Claude Code",
       codex: "Codex",
+      grok: "Grok",
       api: undefined,
     }[state.threads.find((t) => t.id === c.turn.threadId)?.runtime ?? "api"] ??
     (aiModel(c.workspaceId, "ask") || MODEL),
@@ -1798,11 +1800,13 @@ function runtimeOperation(
     ...prepare(() => {
       const now = runtimeOf(a.ws).runtime!;
       if (intent === "set_assistant_runtime") {
-        const to = /\bclaude\b/i.test(a.text)
-          ? "claude_code"
-          : /\b(codex|chatgpt)\b/i.test(a.text)
-            ? "codex"
-            : "api";
+        const to = /\bgrok\b/i.test(a.text)
+          ? "grok"
+          : /\bclaude\b/i.test(a.text)
+            ? "claude_code"
+            : /\b(codex|chatgpt)\b/i.test(a.text)
+              ? "codex"
+              : "api";
         const online = to === "api" || (now.online || []).includes(to);
         if (to === now.runtime)
           return to === "api"
@@ -4170,7 +4174,7 @@ function continuationScript(a: StoredAction, ask: Ask): Step[] {
         said(() =>
           a.display.runtime === "api"
             ? "New threads run on the workspace’s AI model now. This thread keeps running where it started."
-            : `New threads run on ${RUNTIME_ON[a.display.runtime as "claude_code" | "codex"]} now${(out.online as string[] | undefined)?.includes(a.display.runtime) ? "" : ", once its helper runs on your computer"}. This thread keeps running where it started.`,
+            : `New threads run on ${RUNTIME_ON[a.display.runtime as keyof typeof RUNTIME_ON]} now${(out.online as string[] | undefined)?.includes(a.display.runtime) ? "" : ", once its helper runs on your computer"}. This thread keeps running where it started.`,
         ),
       ];
     case "revoke_assistant_helper":

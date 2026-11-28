@@ -19,7 +19,7 @@ import (
 
 // Where a local install's Assistant runs its threads (foundry.agent's
 // helpers): Foundry's own worker, or a helper on the owner's machine that
-// drives the Claude Code or Codex CLI they signed in to. Codex runs with the
+// drives the Claude Code, Codex or Grok CLI they signed in to. Codex runs with the
 // owner's own Codex setup, so they confirm that once before choosing it. A
 // host without helpers (Deps.AgentHosts nil: hosted Helix) refuses every
 // route here, and runs every thread on its worker.
@@ -60,17 +60,48 @@ func (s *Service) UpdateFoundryAgentRuntime(ctx context.Context, req *foundryv1.
 	}
 	runtime := foundrymodel.FoundryAgentRuntime(req.GetRuntime())
 	if !runtime.Valid() {
-		return nil, status.Error(codes.InvalidArgument, "runtime is api, claude_code or codex")
+		return nil, status.Error(codes.InvalidArgument, "runtime is api, claude_code, codex or grok")
 	}
-	_, err = hosts.SetAgentRuntime(ctx, req.GetWorkspaceId(), runtime, req.GetConfirmCodex())
+	var grokModel *string
+	if req.GetSetGrokModel() {
+		m := req.GetGrokModel()
+		grokModel = &m
+	}
+	_, err = hosts.SetAgentRuntime(ctx, req.GetWorkspaceId(), runtime, req.GetConfirmCodex(), grokModel)
 	switch {
 	case errors.Is(err, foundryagent.ErrCodexUnconfirmed):
 		return nil, foundryPrecondition(req.GetWorkspaceId(), "FOUNDRY_AGENT_CODEX_UNCONFIRMED",
 			"Codex runs with your own Codex setup, its MCP servers and plugins included, on your ChatGPT plan: choose it in Settings › AI models, where you confirm that once")
+	case errors.Is(err, foundryagent.ErrGrokModelInvalid):
+		return nil, status.Error(codes.InvalidArgument, "grok_model is 1 to 64 letters, digits, and . _ : -, or empty for the CLI's default")
 	case err != nil:
 		return nil, status.Errorf(codes.Internal, "set the runtime: %v", err)
 	}
 	return s.agentRuntimeResponse(ctx, hosts, req.GetWorkspaceId())
+}
+
+// StartFoundryAgentGrokLogin starts a device sign-in on a helper that is
+// online and running Grok. The helper prints the link and code; Settings
+// reads them from the runtime until the sign-in expires.
+func (s *Service) StartFoundryAgentGrokLogin(ctx context.Context, req *foundryv1.StartFoundryAgentGrokLoginRequest) (*foundryv1.FoundryAgentGrokLoginResponse, error) {
+	hosts, err := s.agentHosts(ctx, req.GetWorkspaceId())
+	if err != nil {
+		return nil, err
+	}
+	if !agentHostIDPattern.MatchString(req.GetHostId()) {
+		return nil, status.Error(codes.InvalidArgument, "host_id is a helper's")
+	}
+	login, err := hosts.StartGrokLogin(ctx, req.GetWorkspaceId(), req.GetHostId())
+	switch {
+	case errors.Is(err, foundrystore.ErrNotFound):
+		return nil, status.Error(codes.NotFound, "helper not found")
+	case errors.Is(err, foundryagent.ErrGrokHostUnavailable):
+		return nil, foundryPrecondition(req.GetWorkspaceId(), "FOUNDRY_AGENT_HOST_OFFLINE",
+			"that helper isn't online and running Grok: start it, then sign in again")
+	case err != nil:
+		return nil, status.Errorf(codes.Internal, "start the Grok sign-in: %v", err)
+	}
+	return &foundryv1.FoundryAgentGrokLoginResponse{Login: grokLoginToProto(login)}, nil
 }
 
 func (s *Service) agentRuntimeResponse(ctx context.Context, hosts foundryagent.HostRegistry, workspaceID string) (*foundryv1.FoundryAgentRuntimeResponse, error) {
@@ -83,9 +114,15 @@ func (s *Service) agentRuntimeResponse(ctx context.Context, hosts foundryagent.H
 		return nil, status.Errorf(codes.Internal, "list the helpers: %v", err)
 	}
 	now := time.Now()
-	out := &foundryv1.FoundryAgentRuntime{Runtime: string(setting.Runtime), Online: []string{}, CodexMinVersion: foundryagent.MinCodexVersion}
+	out := &foundryv1.FoundryAgentRuntime{Runtime: string(setting.Runtime), Online: []string{},
+		CodexMinVersion: foundryagent.MinCodexVersion, GrokModel: setting.GrokModel, GrokMinVersion: foundryagent.MinGrokVersion}
 	if setting.CodexConfirmedAt != nil {
 		out.CodexConfirmedAt = timestamppb.New(*setting.CodexConfirmedAt)
+	}
+	if login, ok, err := hosts.ActiveGrokLogin(ctx, workspaceID); err != nil {
+		return nil, status.Errorf(codes.Internal, "read the Grok sign-in: %v", err)
+	} else if ok {
+		out.GrokLogin = grokLoginToProto(login)
 	}
 	for _, h := range listed {
 		out.Hosts = append(out.Hosts, agentHostToProto(h, now))
@@ -176,20 +213,31 @@ func (s *Service) agentThreadRuntime(ctx context.Context, workspaceID string, pr
 	return runtime, nil
 }
 
-// offlineWhy says why no helper runs runtime: one online whose Codex is
-// outdated, or didn't say its version, says so; any other none ran.
+// offlineWhy says why no helper runs runtime: one online whose Codex or Grok
+// is outdated, or didn't say its version, says so; any other none ran.
 func (s *Service) offlineWhy(ctx context.Context, runtime foundrymodel.FoundryAgentRuntime) string {
 	if hosts, err := s.deps.AgentHosts.ListAgentHosts(ctx); err == nil {
 		now := time.Now()
 		for _, h := range hosts {
 			i := slices.IndexFunc(h.Accounts, func(a foundryagent.HostAccount) bool { return a.Runtime == runtime })
+			if !h.Online(now) || i < 0 {
+				continue
+			}
+			name, floor, check := "", "", ""
+			switch runtime {
+			case foundrymodel.FoundryAgentRuntimeCodex:
+				name, floor, check = "Codex", foundryagent.MinCodexVersion, "codex --version"
+			case foundrymodel.FoundryAgentRuntimeGrok:
+				name, floor, check = "Grok", foundryagent.MinGrokVersion, "grok --version"
+			default:
+				continue
+			}
 			switch {
-			case !h.Online(now) || i < 0 || runtime != foundrymodel.FoundryAgentRuntimeCodex:
 			case h.Accounts[i].Outdated():
-				return "the Codex on " + h.Name + " is older than " + foundryagent.MinCodexVersion +
+				return "the " + name + " on " + h.Name + " is older than " + floor +
 					", the oldest Foundry runs Founder on: update it there, then send again in a minute"
 			case h.Accounts[i].Version == "":
-				return "the Codex on " + h.Name + " didn't start: run codex --version there to see why, then send again in a minute"
+				return "the " + name + " on " + h.Name + " didn't start: run " + check + " there to see why, then send again in a minute"
 			}
 		}
 	}
@@ -207,10 +255,17 @@ func agentHostToProto(h foundryagent.Host, now time.Time) *foundryv1.FoundryAgen
 	}
 	for _, a := range h.Accounts {
 		out.Accounts = append(out.Accounts, &foundryv1.FoundryAgentHostAccount{Runtime: string(a.Runtime), State: string(a.State),
-			Subscription: a.Subscription, Version: a.Version, Outdated: a.Outdated()})
+			Subscription: a.Subscription, Version: a.Version, Outdated: a.Outdated(), Models: a.Models})
 	}
 	if h.RevokedAt != nil {
 		out.RevokedAt = timestamppb.New(*h.RevokedAt)
 	}
 	return out
+}
+
+func grokLoginToProto(l foundryagent.GrokLogin) *foundryv1.FoundryAgentGrokLogin {
+	return &foundryv1.FoundryAgentGrokLogin{
+		Id: l.ID, HostId: l.HostID, Status: l.Status, VerificationUrl: l.URL, UserCode: l.UserCode,
+		ExpiresAt: timestamppb.New(l.ExpiresAt), Detail: l.Detail,
+	}
 }

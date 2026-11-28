@@ -19,7 +19,7 @@ import (
 func needHosts(t *testing.T) *directory.Store {
 	t.Helper()
 	st := needDB(t)
-	for _, table := range []string{"foundry_local_agent_turn_tokens", "foundry_local_agent_hosts", "foundry_local_agent_pairings", "foundry_local_agent_settings"} {
+	for _, table := range []string{"foundry_local_agent_turn_tokens", "foundry_local_agent_grok_logins", "foundry_local_agent_hosts", "foundry_local_agent_pairings", "foundry_local_agent_settings"} {
 		_, err := testDB.Exec("DELETE FROM " + table)
 		require.NoError(t, err)
 	}
@@ -205,14 +205,14 @@ func TestAWorkspacesRuntimeAndItsCodexConfirmation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, agent.RuntimeSetting{Runtime: model.FoundryAgentRuntimeAPI}, setting, "the worker runs a workspace's threads unless the owner chose a helper")
 
-	_, err = st.SetAgentRuntime(ctx, "ws-1", model.FoundryAgentRuntimeCodex, false)
+	_, err = st.SetAgentRuntime(ctx, "ws-1", model.FoundryAgentRuntimeCodex, false, nil)
 	assert.ErrorIs(t, err, agent.ErrCodexUnconfirmed, "codex needs the owner's confirmation")
 	setting, err = st.AgentRuntime(ctx, "ws-1")
 	require.NoError(t, err)
 	assert.Equal(t, model.FoundryAgentRuntimeAPI, setting.Runtime, "a refused choice changes nothing")
 
 	before := time.Now().UTC().Add(-time.Second)
-	set, err := st.SetAgentRuntime(ctx, "ws-1", model.FoundryAgentRuntimeCodex, true)
+	set, err := st.SetAgentRuntime(ctx, "ws-1", model.FoundryAgentRuntimeCodex, true, nil)
 	require.NoError(t, err)
 	require.NotNil(t, set.CodexConfirmedAt)
 	assert.True(t, set.CodexConfirmedAt.After(before))
@@ -221,18 +221,18 @@ func TestAWorkspacesRuntimeAndItsCodexConfirmation(t *testing.T) {
 	assert.Equal(t, set, setting)
 
 	// Kept when another is chosen, so codex is confirmed once.
-	set, err = st.SetAgentRuntime(ctx, "ws-1", model.FoundryAgentRuntimeClaudeCode, false)
+	set, err = st.SetAgentRuntime(ctx, "ws-1", model.FoundryAgentRuntimeClaudeCode, false, nil)
 	require.NoError(t, err)
 	assert.Equal(t, model.FoundryAgentRuntimeClaudeCode, set.Runtime)
 	assert.Equal(t, setting.CodexConfirmedAt, set.CodexConfirmedAt)
-	again, err := st.SetAgentRuntime(ctx, "ws-1", model.FoundryAgentRuntimeCodex, true)
+	again, err := st.SetAgentRuntime(ctx, "ws-1", model.FoundryAgentRuntimeCodex, true, nil)
 	require.NoError(t, err)
 	assert.Equal(t, setting.CodexConfirmedAt, again.CodexConfirmedAt, "the first confirmation is kept")
-	_, err = st.SetAgentRuntime(ctx, "ws-1", "gemini", false)
+	_, err = st.SetAgentRuntime(ctx, "ws-1", "gemini", false, nil)
 	assert.Error(t, err)
 
 	// Each workspace confirms its own.
-	_, err = st.SetAgentRuntime(ctx, "ws-2", model.FoundryAgentRuntimeCodex, false)
+	_, err = st.SetAgentRuntime(ctx, "ws-2", model.FoundryAgentRuntimeCodex, false, nil)
 	assert.ErrorIs(t, err, agent.ErrCodexUnconfirmed)
 	_, err = testDB.Exec(`INSERT INTO foundry_local_agent_settings (workspace_id, runtime) VALUES ('ws-3', 'codex')`)
 	assert.Error(t, err, "the table holds no unconfirmed codex")
