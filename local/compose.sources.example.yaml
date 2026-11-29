@@ -1,0 +1,23 @@
+# Optional: mount host folders into foundry, read-only, each under
+# /sources/<name>. Copy to compose.sources.yaml, edit the paths, then from
+# local/:
+#   docker compose -f compose.yaml -f compose.sources.yaml up -d --wait
+# or set COMPOSE_FILE=compose.yaml:compose.sources.yaml in local/.env (read
+# only when Compose runs from local/). Off by default. A missing host folder
+# fails the start on purpose (create_host_path: false). Paths below are
+# made up; replace them with folders on this machine.
+services:
+  foundry:
+    volumes:
+      - type: bind
+        source: /path/to/notes
+        target: /sources/notes
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /path/to/handbook
+        target: /sources/handbook
+        read_only: true
+        bind:
+          create_host_path: false

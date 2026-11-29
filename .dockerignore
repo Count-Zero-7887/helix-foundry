@@ -13,3 +13,5 @@ public/pdfjs
 # but for the sample's draft, which the mock reads.
 backend
 !backend/sample/acme.json
+# Operator's local source mounts; must stay out of the site image build.
+local/compose.sources.yaml
