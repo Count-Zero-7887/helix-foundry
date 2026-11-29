@@ -98,7 +98,7 @@ docker compose ps                         # status
 docker compose logs -f site foundry       # follow logs (Ctrl+C to stop)
 docker compose stop                       # stop
 docker compose up -d --wait               # start again
-git pull && docker compose up -d --wait   # upgrade to the latest release
+git pull && docker compose up -d --build --wait   # upgrade; rebuild site and backend from this checkout
 ```
 
 Foundry starts again with Docker unless you stopped it. Your data lives in Compose volumes, which `docker compose down` keeps. **Never run `docker compose down -v`** unless you mean to delete everything: it removes your data and the key that seals every password and API key you gave Foundry.
