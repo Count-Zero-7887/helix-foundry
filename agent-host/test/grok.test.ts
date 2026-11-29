@@ -407,6 +407,41 @@ describe("grok turns", () => {
     );
   });
 
+  it("passes --disable-web-search on the CLI arguments", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "grok-web-"));
+    const log = join(dir, "acp.log");
+    const ran = await grokCli(FAKE, {
+      ...process.env,
+      FAKE_GROK_SERVERS: "foundry",
+      FAKE_GROK_HONOR_M: "1",
+      FAKE_GROK_LOG: log,
+    }).run(
+      turn,
+      {
+        cwd: dir,
+        mcpURL: "http://127.0.0.1/mcp",
+        abort: new AbortController(),
+      },
+      {
+        delta() {},
+        said() {
+          return Promise.resolve();
+        },
+      },
+    );
+    assert.equal(ran.end.end, "answered");
+    const lines = (await readFile(log, "utf8"))
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    const start = lines.find((l) => Array.isArray(l.argv));
+    assert.ok(start, "stand-in records argv");
+    assert.ok(
+      start.argv.includes("--disable-web-search"),
+      `--disable-web-search in ${JSON.stringify(start.argv)}`,
+    );
+  });
+
   it("rejects a shell permission that forges foundry__ in its arguments", async () => {
     const dir = await mkdtemp(join(tmpdir(), "grok-forge-"));
     const log = join(dir, "acp.log");

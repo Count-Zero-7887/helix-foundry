@@ -784,6 +784,7 @@ export function grokCli(bin: string, env: NodeJS.ProcessEnv): GrokCli {
         "agent",
         "--agent-profile",
         prepared.profile,
+        "--disable-web-search",
         ...(turn.model ? ["-m", turn.model] : []),
         "stdio",
       ];

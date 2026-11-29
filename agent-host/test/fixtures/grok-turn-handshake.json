@@ -1,5 +1,5 @@
 {
-  "note": "Real Grok CLI handshake as a Foundry turn starts it (throwaway HOME, tools: [], GROK_* isolation). No session/prompt was sent.",
+  "note": "Real Grok CLI handshake started exactly as a Foundry turn starts it: throwaway HOME, tools: [] agent profile, GROK_* isolation env, Foundry on session/new. No session/prompt was sent, and the Foundry URL was unreachable on purpose. What this shows: which MCP servers report from that throwaway home (only foundry, unavailable). session/new has no tools key and available_commands_update is not a tool list; those replies never list which tools the model can call, so this capture does not prove built-in tools are off.",
   "cli": "grok 1.0.92",
   "initialize": {
     "hasToolsKey": false
@@ -30,6 +30,5 @@
     "sessionUpdate": "available_commands_update",
     "commandCount": 14
   },
-  "toolCallsDuringHandshake": 0,
-  "builtInToolOffered": false
+  "toolCallsDuringHandshake": 0
 }

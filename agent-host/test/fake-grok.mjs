@@ -26,6 +26,7 @@ const log = (msg) => {
 };
 
 const args = process.argv.slice(2);
+log({ argv: args });
 if (args.includes("--version")) {
   process.stdout.write(`grok ${process.env.FAKE_GROK_VERSION || "0.2.101"}\n`);
   process.exit(0);
