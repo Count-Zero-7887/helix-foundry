@@ -1,6 +1,6 @@
 # C3. PDF files in the local-files connector
 
-**Status:** waits for C4. **Size:** medium. **Targets:** `release-0.1`. **Order:** do not start until the C4 pull request (sync report) has merged. Both tasks rewrite `walkFeed`, `collect` and `publishFile` in `backend/connector/localfiles.go`, and this task adds its reasons to the counts C4 builds. When C4 has merged, merge `release-0.1` into this branch first. **Brief revised** on 2026-11-29 after review, before any work started; see "What changed in this brief" at the end.
+**Status:** waits for C4. **Size:** medium. **Targets:** `release-0.1`. **Order:** do not start until the C4 pull request (sync report) has merged. Both tasks rewrite `walkFeed`, `collect` and `publishFile` in `backend/connector/localfiles.go`, and this task adds its reasons to the counts C4 builds. When C4 has merged, merge `release-0.1` into this branch first. **Brief revised twice** on 2026-11-29 after review, before any work started; see "What changed in this brief" at the end.
 
 ## Why
 
@@ -69,7 +69,9 @@ A PDF cannot carry the three header lines. Its readable source reference is in i
 
 Read it as text is read: its size and modification time must agree before and after the read, or it is read again.
 
-**A PDF that changes between the listing and the read.** If a PDF that was a candidate in the listing is empty, or over the size limit, when it is read, it is left out under that reason. Two cases must fail the sync instead, so that what was imported before is kept: the PDF is named in the `only` list; or leaving it out means nothing of its feed is imported while the feed may not be empty. The second is C4's rule for a feed that turns out empty once its files are read. A failed sync removes nothing, and the next one converges.
+**A PDF that changes between the listing and the read.** If a PDF that was a candidate in the listing is empty, or over the size limit, when it is read, it is left out under that reason. Two cases must fail the sync instead, so that what was imported before is kept: the PDF is named in the `only` list; or leaving it out means nothing of its feed is imported while the feed may not be empty. The second is C4's rule for a feed that turns out empty once its files are read.
+
+Be exact about what a failed pass protects. It does not remove held documents it never offered, and it does not publish its new table snapshot. It can already have published earlier batches of documents, a hundred at a time, and a document replaced in such a batch stays replaced. The next sync converges.
 
 One difference from text, which follows from the engine and is worth a test: when only a PDF's modification time changes, its version changes but its stored bytes do not. The engine then updates the held document in place, with its new time, and does not read its text again.
 
@@ -91,14 +93,16 @@ A file whose name ends in `.pdf`, in any letter case, must be recognised as a PD
 
 The full order, with C4's reasons. An entry counts under the first that fits, and under one only:
 
-`dot_name`, `no_target`, `excluded_subfolder`, `not_regular`, `pdf_off`, `other_type`, `derived_off`, `pdf_derived`, `not_selected`, `empty`, `pdf_over_size`, `not_utf8`
+`dot_name`, `no_target`, `excluded_subfolder`, `not_regular`, `pdf_off`, `other_type`, `pdf_derived`, `derived_off`, `not_selected`, `empty`, `pdf_over_size`, `not_utf8`
+
+`derived_off` is for text files only. A `derived` PDF is `pdf_derived`, whatever `include_derived` says.
 
 So, where two could fit:
 
 - a PDF over the size limit in a feed whose `pdf_buckets` is 0 is `pdf_off`
 - a zero-byte PDF in such a feed is `pdf_off`
 - a `derived` PDF that is also over the size limit is `pdf_derived`
-- a PDF outside the `only` list that is also over the size limit is `not_selected`
+- a PDF outside the `only` list that is also over the size limit, or has zero bytes, is `not_selected`
 - a zero-byte PDF in a feed that takes PDFs is `empty`
 
 All of these are known from the listing, so the dry run and the sync give every entry the same reason. Add the three reasons to the reason table in `local/README.md`.
@@ -149,17 +153,22 @@ All on made-up files in a temporary folder. For a PDF, write a few made-up bytes
 17. The dry run in the test call counts `pdf_off`, `pdf_derived` and `pdf_over_size` without opening any file.
 18. Privacy: a PDF with a distinctive made-up name in each left-out reason. No log line and no warning holds any of those names.
 19. A connector from before this change. Take stored settings with a rule `stream` of `pdf_1` and no `pdf_buckets` field: `Prepare` returns them unchanged, a sync gives the same rows and the same stream names as before this change, and through the API an edit that changes only `allow_empty` is accepted.
-20. A PDF that changes between the listing and the read. Through the real sync engine, with an `only` list that names one PDF and that PDF already held: use the `Open` hook to make the file grow past the limit after the listing and before its read. The sync fails, with the held document still there and nothing removed. Put the file back and sync again: one document, nothing duplicated. Repeat with the file becoming empty.
+20. A PDF that changes between the listing and the read. Through the real sync engine, with an `only` list that names one PDF and that PDF already held: use the `Open` hook to make the file grow past the limit after the listing and before its read. The sync fails. The held PDF, which the pass never offered, is still there, and the table still holds its rows from before. Put the file back and sync again: one document, nothing duplicated. Repeat with the file becoming empty.
 21. The same change without an `only` list, in a feed that holds one other file: the PDF is left out under its reason, the sync succeeds, and its held document is removed at the end of that full read. With no other file in the feed and `allow_empty` false, the sync fails and the held document stays.
-22. Memory is bounded: with the limit set small, a PDF made to grow to many times the limit during its read never has more than the limit plus one byte read from it. Show it through the `Open` hook, by counting the bytes read from the file it returns.
-23. Which reason, where two could fit. One feed whose `pdf_buckets` is 0 holding a PDF over the size limit and a zero-byte PDF: both `pdf_off`. One feed that takes PDFs holding a `derived` PDF over the limit (`pdf_derived`), a PDF outside the `only` list over the limit (`not_selected`), and a zero-byte PDF (`empty`). The sync's line and the dry run's line give the same counts.
-24. Every existing `LocalFiles` test still passes unchanged.
+22. Memory is bounded: with the limit set small, a PDF made to grow to many times the limit during its read never has more than the limit plus one byte read from it. Show it by wrapping the handle the `Open` hook returns and counting the bytes read.
+23. Which reason, in a feed that takes no PDFs. One feed whose `pdf_buckets` is 0 holds one text file, so its sync can finish, a PDF over the size limit, and a zero-byte PDF. Both PDFs are `pdf_off`.
+24. Which reason, in a feed that takes PDFs and has no `only` list. It holds one valid PDF, so its sync can finish, a `derived` PDF over the size limit (`pdf_derived`, with `include_derived` false and with it true), a zero-byte PDF (`empty`), and a plain PDF over the size limit (`pdf_over_size`).
+25. Which reason, with an `only` list that names one valid PDF. The feed also holds a PDF over the size limit and a zero-byte PDF, neither on the list: both are `not_selected`. Put the zero-byte PDF on the list instead and preflight fails, because it is not eligible.
+
+In tests 23 to 25, run the dry run and then the sync on the same unchanged files: both give every reason the same count.
+
+26. Every existing `LocalFiles` test still passes unchanged.
 
 **If C5 has merged**, also:
 
-25. A connector created through the form's logic with `pdfBuckets` 2 on a feed: the config sent holds it, and the mock gives that feed both PDF sets.
-26. An edit that changes only `allowEmpty` sends `pdfBuckets` back unchanged.
-27. Problems: `pdfBuckets` below 0 and above 8, and a rule `stream` of `pdf_1` on a feed whose `pdfBuckets` is 2.
+27. A connector created through the form's logic with `pdfBuckets` 2 on a feed: the config sent holds it, and the mock gives that feed both PDF sets.
+28. An edit that changes only `allowEmpty` sends `pdfBuckets` back unchanged.
+29. Problems: `pdfBuckets` below 0 and above 8, and a rule `stream` of `pdf_1` on a feed whose `pdfBuckets` is 2.
 
 ## Rules
 
@@ -205,3 +214,10 @@ Revised on 2026-11-29 after review, before any work started:
 - The three PDF reasons were placed after `other_type`, where a PDF would never reach them. The full order is written out, with the cases where two reasons could fit.
 - The site's part was done here only if C5 had merged first, and C5 assumed it would be done later. Whichever merges second now does it.
 - The reviewer's checks name what the document worker records for a PDF it cannot read.
+
+Second revision, 2026-11-29:
+
+- It said a failed sync removes nothing. A batch of documents can already have been published before a later file fails. The brief now says exactly what a failed pass protects.
+- `derived_off` came before `pdf_derived` in the order, so a tool-made PDF could never count as `pdf_derived` with `include_derived` false, which test 9 requires. `derived_off` is for text only.
+- Test 23 asked for results that could not all happen in one feed. It is now three tests, each with a file that lets its sync finish.
+- The bounded-read test counts bytes through the handle the hook returns.
