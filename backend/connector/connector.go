@@ -368,6 +368,10 @@ func NewCatalog(endpoints Endpoints, guard Guard, s3 S3Options, pushed EventsOpt
 		&postgresKind{guard: guard},
 		&mysqlKind{guard: guard},
 		files,
+		// Zero options: the sources folder is /sources and a stream holds
+		// at most config.MaxDocumentsPerStream files. WithLocalFiles sets
+		// the deployment's folder, excluded subfolders and cap.
+		&localFilesKind{},
 		&eventsKind{pushed},
 	}}
 }
@@ -400,6 +404,41 @@ func (c *Catalog) WithSlackFeed(opts SlackFeedOptions) *Catalog {
 		}
 	}
 	return &Catalog{kinds: kinds}
+}
+
+// LocalFilesOptions is what a deployment sets for the local_files kind.
+// The API never carries them: a feed is a name under SourcesBase, Exclude
+// lists subfolders of a feed that another feed owns, and MaxPerStream is
+// foundry.documents.max_per_stream. The zero value reads /sources and
+// caps a stream at 1,000 files.
+type LocalFilesOptions struct {
+	SourcesBase  string
+	Exclude      map[string][]string
+	MaxPerStream int
+}
+
+// WithLocalFiles is the catalog with its local_files kind wired to opts.
+// c is unchanged.
+func (c *Catalog) WithLocalFiles(opts LocalFilesOptions) *Catalog {
+	opts.Exclude = cloneLocalExclude(opts.Exclude)
+	kinds := slices.Clone(c.kinds)
+	for i, k := range kinds {
+		if _, ok := k.(*localFilesKind); ok {
+			kinds[i] = &localFilesKind{opts: opts}
+		}
+	}
+	return &Catalog{kinds: kinds}
+}
+
+func cloneLocalExclude(in map[string][]string) map[string][]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string][]string, len(in))
+	for feed, subs := range in {
+		out[feed] = slices.Clone(subs)
+	}
+	return out
 }
 
 // ErrUnknownKind is a kind the catalog does not hold.

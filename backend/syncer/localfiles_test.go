@@ -1,0 +1,351 @@
+package syncer
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/helixdb/helix-foundry/backend/connector"
+	"github.com/helixdb/helix-foundry/backend/store/model"
+)
+
+// countingPass counts the real sync engine's row writes and document offers.
+type countingPass struct {
+	connector.PassKind
+	writes, wants, puts int
+}
+
+func (c *countingPass) SyncPass(ctx context.Context, src connector.Source, tables []connector.Table, rows map[string]connector.RowWriter, docs connector.DocumentWriter) ([]connector.Table, error) {
+	wrapped := map[string]connector.RowWriter{}
+	for name, w := range rows {
+		wrapped[name] = countRows{RowWriter: w, n: &c.writes}
+	}
+	return c.PassKind.SyncPass(ctx, src, tables, wrapped, countDocs{DocumentWriter: docs, wants: &c.wants, puts: &c.puts})
+}
+
+func (c *countingPass) reset() { c.writes, c.wants, c.puts = 0, 0, 0 }
+
+type countRows struct {
+	connector.RowWriter
+	n *int
+}
+
+func (c countRows) Write(row map[string]any) error {
+	*c.n++
+	return c.RowWriter.Write(row)
+}
+
+func (c countRows) WriteJSON(row []byte) error {
+	*c.n++
+	return c.RowWriter.WriteJSON(row)
+}
+
+type countDocs struct {
+	connector.DocumentWriter
+	wants, puts *int
+}
+
+func (c countDocs) Want(stream, id, version string) bool {
+	*c.wants++
+	return c.DocumentWriter.Want(stream, id, version)
+}
+
+func (c countDocs) Put(ctx context.Context, stream string, doc connector.Document) error {
+	*c.puts++
+	return c.DocumentWriter.Put(ctx, stream, doc)
+}
+
+func newLocalFixture(t *testing.T, base string, settings connector.LocalFilesSettings) (fixture, *countingPass) {
+	t.Helper()
+	raw, err := json.Marshal(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFixture(t, "http://unused", "local_files", string(raw), plan{code: "pro"})
+	f.syncer.MaxRows = 10_000
+	sealed, keyID, err := f.syncer.Keys.Seal([]byte{}, connector.SecretContext("conn-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.store.connectors["conn-1"].SecretCiphertext = sealed
+	f.store.connectors["conn-1"].SecretKeyID = keyID
+	cat := connector.NewCatalog(connector.DefaultEndpoints(), connector.Guard{}, connector.S3Options{}, connector.EventsOptions{}).
+		WithLocalFiles(connector.LocalFilesOptions{SourcesBase: base, MaxPerStream: 1000})
+	kind, err := cat.Kind("local_files")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := kind.Prepare(connector.Source{Settings: raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.store.connectors["conn-1"].Config = prepared
+	counter := &countingPass{PassKind: kind.(connector.PassKind)}
+	f.syncer.Catalog = connector.NewCatalogOf(counter)
+	return f, counter
+}
+
+func localHeader(feed, rel, role string, at time.Time, body string) string {
+	return fmt.Sprintf("Source: %s/%s\nModified: %s\nRole: %s\n\n%s", feed, rel, at.UTC().Truncate(time.Microsecond).Format("2006-01-02T15:04:05.000000Z"), role, body)
+}
+
+func fileAt(t *testing.T, path string) time.Time {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.ModTime().UTC().Truncate(time.Microsecond)
+}
+
+func writeAt(t *testing.T, path, body string, at time.Time) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !at.IsZero() {
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func heldText(t *testing.T, f fixture, stream, rel string) (string, string) {
+	t.Helper()
+	needle := "Source: notes/" + rel + "\n"
+	for id, text := range f.held(t, stream) {
+		if strings.Contains(text, needle) {
+			return id, text
+		}
+	}
+	t.Fatalf("no document for %s", rel)
+	return "", ""
+}
+
+func docStoreID(f fixture, stream, externalID string) string {
+	set := f.store.setOf(stream)
+	if set == nil {
+		return ""
+	}
+	for _, doc := range f.store.live(set.ID) {
+		if doc.Source.ExternalID == externalID {
+			return doc.ID
+		}
+	}
+	return ""
+}
+
+func fileRow(t *testing.T, f fixture, rel string) map[string]any {
+	t.Helper()
+	key := f.store.tables["files"].S3Key
+	for _, line := range lines(t, f.snapshots.objects[key]) {
+		var row map[string]any
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatal(err)
+		}
+		if row["relative_path"] == rel {
+			return row
+		}
+	}
+	t.Fatalf("no row %s", rel)
+	return nil
+}
+
+// Tests 1 to 5 through the sync engine: a second full read writes every row
+// and offers every document, and only a real change is stored again.
+func TestLocalFilesSyncEngine(t *testing.T) {
+	base := t.TempDir()
+	notes := filepath.Join(base, "notes")
+	at := time.Date(2026, 3, 1, 12, 0, 0, 123456000, time.UTC)
+	writeAt(t, filepath.Join(notes, "alpha.md"), "alpha\n", at)
+	writeAt(t, filepath.Join(notes, "beta.txt"), "beta\n", at)
+	f, counter := newLocalFixture(t, base, connector.LocalFilesSettings{Feeds: []connector.LocalFilesFeed{{Name: "notes", Buckets: 1}}})
+	res := f.run(t, "sync-1")
+	if res.Mode != model.ConnectorSyncFull || counter.writes != 2 || counter.wants != 2 || counter.puts != 2 {
+		t.Fatalf("first mode %s writes %d wants %d puts %d", res.Mode, counter.writes, counter.wants, counter.puts)
+	}
+	alphaID, alpha := heldText(t, f, "notes_text", "alpha.md")
+	if alpha != localHeader("notes", "alpha.md", "unknown", fileAt(t, filepath.Join(notes, "alpha.md")), "alpha\n") {
+		t.Fatalf("alpha = %q", alpha)
+	}
+	storeID := docStoreID(f, "notes_text", alphaID)
+	counter.reset()
+	res = f.run(t, "sync-2")
+	if len(res.Changed) != 0 || counter.writes != 2 || counter.wants != 2 || counter.puts != 0 || docStoreID(f, "notes_text", alphaID) != storeID {
+		t.Fatalf("second changed %v writes %d wants %d puts %d", res.Changed, counter.writes, counter.wants, counter.puts)
+	}
+
+	writeAt(t, filepath.Join(notes, "alpha.md"), "alpha edited\n", time.Time{})
+	counter.reset()
+	f.run(t, "sync-3")
+	if counter.puts != 1 {
+		t.Fatalf("edit puts %d", counter.puts)
+	}
+	if _, text := heldText(t, f, "notes_text", "alpha.md"); !strings.HasSuffix(text, "alpha edited\n") || !strings.Contains(text, "Source: notes/alpha.md\n") {
+		t.Fatalf("edited = %q", text)
+	}
+
+	betaAt := fileAt(t, filepath.Join(notes, "beta.txt"))
+	writeAt(t, filepath.Join(notes, "beta.txt"), "BETA\n", betaAt)
+	counter.reset()
+	f.run(t, "sync-4")
+	if counter.puts != 1 {
+		t.Fatalf("same-size puts %d", counter.puts)
+	}
+	if _, text := heldText(t, f, "notes_text", "beta.txt"); !strings.HasSuffix(text, "BETA\n") {
+		t.Fatalf("beta = %q", text)
+	}
+
+	start := time.Date(2026, 3, 4, 1, 2, 3, 123456000, time.UTC)
+	writeAt(t, filepath.Join(notes, "alpha.md"), "alpha edited\n", start)
+	counter.reset()
+	f.run(t, "sync-5")
+	hash := fileRow(t, f, "alpha.md")["content_sha256"]
+	writeAt(t, filepath.Join(notes, "alpha.md"), "alpha edited\n", start.Add(time.Second))
+	counter.reset()
+	f.run(t, "sync-6")
+	if counter.puts != 1 || fileRow(t, f, "alpha.md")["content_sha256"] != hash {
+		t.Fatalf("time puts %d hash %v", counter.puts, fileRow(t, f, "alpha.md")["content_sha256"])
+	}
+	moved := fileAt(t, filepath.Join(notes, "alpha.md"))
+	id, text := heldText(t, f, "notes_text", "alpha.md")
+	if !strings.Contains(text, "Modified: "+moved.Format("2006-01-02T15:04:05.000000Z")+"\n") {
+		t.Fatalf("header %q", text)
+	}
+	if at := docAt(f, "notes_text", id); !at.Equal(moved) {
+		t.Fatalf("stored at %s want %s", at, moved)
+	}
+	counter.reset()
+	res = f.run(t, "sync-7")
+	if counter.puts != 0 || len(res.Changed) != 0 {
+		t.Fatalf("follow-up puts %d changed %v", counter.puts, res.Changed)
+	}
+
+	micro := time.Date(2026, 3, 4, 1, 2, 3, 123456000, time.UTC)
+	writeAt(t, filepath.Join(notes, "alpha.md"), "alpha edited\n", micro)
+	f.run(t, "sync-8")
+	hash = fileRow(t, f, "alpha.md")["content_sha256"]
+	writeAt(t, filepath.Join(notes, "alpha.md"), "alpha edited\n", micro.Add(time.Microsecond))
+	counter.reset()
+	f.run(t, "sync-9")
+	microAt := fileAt(t, filepath.Join(notes, "alpha.md"))
+	id, text = heldText(t, f, "notes_text", "alpha.md")
+	if counter.puts != 1 || fileRow(t, f, "alpha.md")["content_sha256"] != hash || !strings.Contains(text, localStamp(microAt)) || !docAt(f, "notes_text", id).Equal(microAt) {
+		t.Fatalf("micro puts %d text %q at %s", counter.puts, text, docAt(f, "notes_text", id))
+	}
+	writeAt(t, filepath.Join(notes, "alpha.md"), "alpha edited\n", microAt.Add(100*time.Nanosecond))
+	counter.reset()
+	res = f.run(t, "sync-10")
+	if counter.puts != 0 || len(res.Changed) != 0 || fileAt(t, filepath.Join(notes, "alpha.md")) != microAt {
+		t.Fatalf("sub-micro puts %d changed %v at %s", counter.puts, res.Changed, fileAt(t, filepath.Join(notes, "alpha.md")))
+	}
+
+	writeAt(t, filepath.Join(notes, "alpha.md"), "alpha\n", time.Time{})
+	counter.reset()
+	f.run(t, "sync-11")
+	if _, text = heldText(t, f, "notes_text", "alpha.md"); !strings.HasSuffix(text, "alpha\n") || counter.puts != 1 {
+		t.Fatalf("restored puts %d %q", counter.puts, text)
+	}
+}
+
+func localStamp(at time.Time) string {
+	return at.UTC().Truncate(time.Microsecond).Format("2006-01-02T15:04:05.000000Z")
+}
+
+func docAt(f fixture, stream, externalID string) time.Time {
+	set := f.store.setOf(stream)
+	for _, doc := range f.store.live(set.ID) {
+		if doc.Source.ExternalID == externalID {
+			return doc.Source.At
+		}
+	}
+	return time.Time{}
+}
+
+func TestLocalFilesRenameRemoves(t *testing.T) {
+	base := t.TempDir()
+	old := filepath.Join(base, "notes", "old-name.md")
+	writeAt(t, old, "body\n", time.Time{})
+	f, _ := newLocalFixture(t, base, connector.LocalFilesSettings{Feeds: []connector.LocalFilesFeed{{Name: "notes", Buckets: 1}}})
+	f.run(t, "sync-1")
+	oldID, _ := heldText(t, f, "notes_text", "old-name.md")
+	if err := os.Rename(old, filepath.Join(base, "notes", "new-name.md")); err != nil {
+		t.Fatal(err)
+	}
+	f.run(t, "sync-2")
+	if _, text := heldText(t, f, "notes_text", "new-name.md"); !strings.HasSuffix(text, "body\n") {
+		t.Fatalf("new = %q", text)
+	}
+	if live := f.held(t, "notes_text"); live[oldID] != "" || len(live) != 1 {
+		t.Fatalf("held %#v", live)
+	}
+}
+
+func TestLocalFilesPartialBatch(t *testing.T) {
+	base := t.TempDir()
+	notes := filepath.Join(base, "notes")
+	for i := range 100 {
+		writeAt(t, filepath.Join(notes, fmt.Sprintf("b%03d.md", i)), "v1\n", time.Time{})
+	}
+	locked := filepath.Join(notes, "m-zephyr-quoll.md")
+	held := filepath.Join(notes, "z-held.md")
+	writeAt(t, locked, "locked\n", time.Time{})
+	writeAt(t, held, "held\n", time.Time{})
+	f, counter := newLocalFixture(t, base, connector.LocalFilesSettings{Feeds: []connector.LocalFilesFeed{{Name: "notes", Buckets: 1}}})
+	f.run(t, "sync-1")
+	heldID, heldText0 := heldText(t, f, "notes_text", "z-held.md")
+	heldStore := docStoreID(f, "notes_text", heldID)
+	if !strings.HasSuffix(heldText0, "held\n") || heldStore == "" {
+		t.Fatalf("held %q", heldText0)
+	}
+	for i := range 100 {
+		writeAt(t, filepath.Join(notes, fmt.Sprintf("b%03d.md", i)), "v2\n", time.Time{})
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o644) })
+	counter.reset()
+	_, err := f.syncer.Run(context.Background(), newSync("sync-2"))
+	if err == nil {
+		t.Fatal("locked file was readable")
+	}
+	if strings.Contains(err.Error(), "zephyr-quoll") {
+		t.Fatalf("error leaked the name: %v", err)
+	}
+	if _, text := heldText(t, f, "notes_text", "z-held.md"); text != heldText0 || docStoreID(f, "notes_text", heldID) != heldStore {
+		t.Fatalf("held changed %q", text)
+	}
+	if _, text := heldText(t, f, "notes_text", "b000.md"); !strings.HasSuffix(text, "v2\n") {
+		t.Fatalf("updated batch = %q", text)
+	}
+	if err := os.Chmod(locked, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	counter.reset()
+	f.run(t, "sync-3")
+	seen := map[string]int{}
+	for _, text := range f.held(t, "notes_text") {
+		switch {
+		case strings.HasSuffix(text, "v2\n"):
+			seen["v2"]++
+		case strings.HasSuffix(text, "held\n"):
+			seen["held"]++
+		case strings.HasSuffix(text, "locked\n"):
+			seen["locked"]++
+		default:
+			t.Fatalf("unexpected %q", text)
+		}
+	}
+	if seen["v2"] != 100 || seen["held"] != 1 || seen["locked"] != 1 || len(f.held(t, "notes_text")) != 102 {
+		t.Fatalf("converged %#v", seen)
+	}
+}
