@@ -397,8 +397,7 @@ export const agentHostRoutes: MockRoute[] = [
           "INVALID_ARGUMENT",
           "runtime is api, claude_code, codex or grok",
         );
-      if (req.setGrokModel)
-        state.grokModel.set(ws, req.grokModel || "");
+      if (req.setGrokModel) state.grokModel.set(ws, req.grokModel || "");
       if (req.confirmCodex && !state.codexConfirmed.has(ws))
         state.codexConfirmed.set(ws, now());
       if (runtime === "codex" && !state.codexConfirmed.has(ws))

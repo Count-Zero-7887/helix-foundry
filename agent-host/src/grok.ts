@@ -3,22 +3,31 @@
 // ~/.grok/auth.json itself; this helper never reads, copies or forwards it.
 //
 // Each turn, in the thread's empty directory:
-//   - Foundry's MCP server, named foundry, with the turn's hxr_ token;
-//   - the thread's session resumed, and the workspace's model when one is set;
-//   - every permission that is not a Foundry MCP tool denied;
-//   - the session's tools read before the first prompt. A shell, file write
-//     or web tool still offered ends the turn, and the model is not called.
-// The user's other MCP servers, skills and hooks are not passed. There is
-// no --always-approve.
+//   - a throwaway GROK home (HOME) with an empty config: no owner MCP
+//     servers, plugins, skills, hooks or memory. Auth stays at the person's
+//     real ~/.grok/auth.json via GROK_AUTH_PATH (the path only; unread);
+//   - an agent profile with tools: [] so built-in shell, file and web tools
+//     are off; Foundry's MCP server is passed on session/new as foundry;
+//   - the session's MCP server list must be exactly foundry before a prompt
+//     is sent (notifications on `_x.ai/mcp/server_status`);
+//   - every permission that is not a Foundry MCP use_tool (tool_name
+//     foundry__…) is denied; the decision keys on that server prefix, never
+//     on display text;
+//   - the workspace's model via `grok agent -m` and session/set_config_option,
+//     checked against models.currentModelId;
+//   - session/prompt bounded by the turn's deadline and abort, with tool
+//     calls counted against turn.max_steps.
+// There is no --always-approve and no yoloMode.
 
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
 import type { Sessions } from "./config.ts";
-import type { Account, End, Turn } from "./foundry.ts";
-import { promptText, type Cli, type Ran, type Reporter } from "./runtime.ts";
+import type { Account, End } from "./foundry.ts";
+import { promptText, type Cli, type Ran } from "./runtime.ts";
 
 const run = promisify(execFile);
 
@@ -31,7 +40,7 @@ export const FOUNDRY_MCP = "foundry";
 /** The file a thread's directory keeps its Grok session id in. Not ~/.grok. */
 const SESSION_FILE = "grok-session";
 
-/** How long the CLI has to start and answer one request. */
+/** How long the CLI has to start and answer one short request. */
 const START_MS = 60_000;
 
 /** How long a device sign-in is allowed to wait for the person. */
@@ -39,43 +48,105 @@ const LOGIN_MS = 10 * 60_000;
 
 const STDERR_KEPT = 4096;
 
-const DANGER =
-  /(?:^|[^a-z])(bash|shell|execute|exec|edit|write|webfetch|websearch|web_fetch|web_search|apply_patch|computer)(?:[^a-z]|$)/i;
+/** The agent profile a turn writes: no built-in tools. */
+const AGENT_PROFILE = `---
+name: foundry-turn
+description: Foundry Assistant turn
+prompt_mode: full
+permission_mode: default
+tools: []
+---
 
-/** A tool name that is a shell, a file write or the web, and not Foundry's. */
-export function dangerousTool(name: string): boolean {
-  if (/foundry|helix_foundry/i.test(name)) return false;
-  return DANGER.test(name);
+You are Foundry's Assistant. Use only Foundry's MCP tools.
+`;
+
+/** The throwaway home's config: owner MCP, plugins, skills, hooks and memory off. */
+const HOME_CONFIG = `[ui]
+permission_mode = "ask"
+
+[plugins]
+enabled = []
+
+[skills]
+paths = []
+server_skill_dirs = []
+bundled_skill_dirs = []
+
+[cli]
+use_leader = false
+
+[compat.cursor]
+mcps = false
+skills = false
+hooks = false
+agents = false
+rules = false
+sessions = false
+
+[compat.claude]
+mcps = false
+skills = false
+hooks = false
+agents = false
+rules = false
+sessions = false
+
+[compat.codex]
+mcps = false
+skills = false
+hooks = false
+agents = false
+rules = false
+sessions = false
+
+memory_v2.enabled = false
+`;
+
+/** The MCP server a permission names, when it is a Foundry use_tool. */
+export function foundryServerOf(params: unknown): string | undefined {
+  const call = (params as { toolCall?: Record<string, unknown> } | undefined)
+    ?.toolCall;
+  if (!call || typeof call !== "object") return undefined;
+  const raw = call.rawInput as Record<string, unknown> | undefined;
+  const toolName = String(
+    (raw && typeof raw.tool_name === "string" && raw.tool_name) ||
+      (typeof call.title === "string" &&
+      (raw?.variant === "UseTool" ||
+        String(
+          (call._meta as { "x.ai/tool"?: { name?: string } } | undefined)?.[
+            "x.ai/tool"
+          ]?.name ?? "",
+        ) === "use_tool")
+        ? call.title
+        : "") ||
+      "",
+  );
+  if (!toolName.includes("__")) return undefined;
+  const server = toolName.slice(0, toolName.indexOf("__"));
+  return server || undefined;
 }
 
-/** Names of tools a value lists, under tools or availableCommands. */
-export function toolNames(value: unknown): string[] {
-  const names: string[] = [];
-  const from = (v: unknown) => {
-    if (!Array.isArray(v)) return;
-    for (const item of v) {
-      if (
-        item &&
-        typeof item === "object" &&
-        typeof (item as { name?: unknown }).name === "string"
-      )
-        names.push((item as { name: string }).name);
-    }
-  };
-  const walk = (v: unknown) => {
-    if (!v || typeof v !== "object") return;
-    if (Array.isArray(v)) {
-      for (const item of v) walk(item);
-      return;
-    }
-    const rec = v as Record<string, unknown>;
-    for (const key of ["tools", "availableCommands", "available_commands"])
-      if (key in rec) from(rec[key]);
-    for (const child of Object.values(rec))
-      if (child && typeof child === "object") walk(child);
-  };
-  walk(value);
-  return names;
+/** Whether a permission is for Foundry's MCP server (not display text). */
+export function isFoundryPermission(params: unknown): boolean {
+  return foundryServerOf(params) === FOUNDRY_MCP;
+}
+
+/**
+ * MCP server names a session reported ready or unavailable. Pure: what of
+ * the list is not exactly Foundry's alone.
+ *
+ * @example
+ * unheldServers(["foundry"]); // []
+ * unheldServers(["foundry", "other"]); // ["other"]
+ * unheldServers([]); // ["(none)"]
+ */
+export function unheldServers(names: string[]): string[] {
+  const uniq = [...new Set(names)];
+  if (uniq.length === 1 && uniq[0] === FOUNDRY_MCP) return [];
+  if (uniq.length === 0) return ["(none)"];
+  return uniq.filter((n) => n !== FOUNDRY_MCP).length
+    ? uniq.filter((n) => n !== FOUNDRY_MCP)
+    : uniq;
 }
 
 /** A device sign-in's link and code, as `grok login --device-auth` prints them. */
@@ -86,7 +157,7 @@ export function parseDeviceCode(text: string): { url?: string; code?: string } {
   return { url, code: labeled ?? bare };
 }
 
-/** What `grok models` prints when it is JSON: how the CLI is signed in, and its model ids. */
+/** What `grok models` prints: how the CLI is signed in, and its model ids. */
 export type ModelsReport = {
   auth: "oauth" | "api_key" | "none";
   subscription?: string;
@@ -94,31 +165,95 @@ export type ModelsReport = {
   version?: string;
 };
 
+/** Reads a JSON models report, or the real CLI's text listing. */
 export function parseModels(stdout: string): ModelsReport | undefined {
   const start = stdout.indexOf("{");
-  if (start < 0) return undefined;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(stdout.slice(start));
-  } catch {
-    return undefined;
+  if (start >= 0) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(stdout.slice(start));
+    } catch {
+      parsed = undefined;
+    }
+    if (parsed && typeof parsed === "object") {
+      const rec = parsed as Record<string, unknown>;
+      const auth = rec.auth;
+      if (auth === "oauth" || auth === "api_key" || auth === "none") {
+        const models = Array.isArray(rec.models)
+          ? rec.models.filter((m): m is string => typeof m === "string")
+          : [];
+        return {
+          auth,
+          ...(typeof rec.subscription === "string" && rec.subscription
+            ? { subscription: rec.subscription }
+            : {}),
+          models,
+          ...(typeof rec.version === "string" ? { version: rec.version } : {}),
+        };
+      }
+    }
   }
-  if (!parsed || typeof parsed !== "object") return undefined;
-  const rec = parsed as Record<string, unknown>;
-  const auth = rec.auth;
-  if (auth !== "oauth" && auth !== "api_key" && auth !== "none")
-    return undefined;
-  const models = Array.isArray(rec.models)
-    ? rec.models.filter((m): m is string => typeof m === "string")
-    : [];
+  return parseModelsText(stdout);
+}
+
+/** The real CLI's `grok models` text: signed in, or not. */
+export function parseModelsText(stdout: string): ModelsReport | undefined {
+  const text = stdout.trim();
+  if (!text) return undefined;
+  const signedOut =
+    /not authenticated|not logged in|not signed in|sign in to continue/i.test(
+      text,
+    );
+  const signedIn = /logged in with|you are logged in|signed in with/i.test(
+    text,
+  );
+  if (!signedOut && !signedIn) return undefined;
+  const models: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.match(/^\s*[-*]\s+(\S+)/);
+    if (m?.[1]) models.push(m[1].replace(/[),.;]+$/, ""));
+  }
+  if (signedOut) return { auth: "none", models };
+  // "logged in with grok.com" names the host, not a plan. A plan is a short
+  // token without a dot (Supergrok, …) when the CLI prints one.
+  const withWhat = text
+    .match(/logged in with\s+(\S+)/i)?.[1]
+    ?.replace(/[.),]+$/, "");
+  const subscription =
+    withWhat && !withWhat.includes(".") && withWhat !== "an"
+      ? withWhat
+      : undefined;
   return {
-    auth,
-    ...(typeof rec.subscription === "string" && rec.subscription
-      ? { subscription: rec.subscription }
-      : {}),
+    auth: "oauth",
+    ...(subscription ? { subscription } : {}),
     models,
-    ...(typeof rec.version === "string" ? { version: rec.version } : {}),
   };
+}
+
+/** Model ids from a session/new (or set_config) models payload. */
+export function modelsFromSession(value: unknown): {
+  current?: string;
+  available: string[];
+} {
+  const models = (value as { models?: unknown } | undefined)?.models ?? value;
+  if (!models || typeof models !== "object") return { available: [] };
+  const rec = models as Record<string, unknown>;
+  const current =
+    typeof rec.currentModelId === "string" ? rec.currentModelId : undefined;
+  const available: string[] = [];
+  const list = rec.availableModels;
+  if (Array.isArray(list)) {
+    for (const item of list) {
+      if (typeof item === "string") available.push(item);
+      else if (
+        item &&
+        typeof item === "object" &&
+        typeof (item as { modelId?: unknown }).modelId === "string"
+      )
+        available.push((item as { modelId: string }).modelId);
+    }
+  }
+  return { current, available };
 }
 
 /** The first x.y.z in text. */
@@ -161,30 +296,37 @@ type Rpc = {
   error?: { message?: string };
 };
 
+type Pending = {
+  ok: (v: unknown) => void;
+  fail: (e: Error) => void;
+  timer?: ReturnType<typeof setTimeout>;
+};
+
 /** Speaks ACP to one `grok agent stdio` until it ends. */
 class Session {
   private readonly child: ChildProcess;
-  private readonly pending = new Map<
-    number,
-    { ok: (v: unknown) => void; fail: (e: Error) => void }
-  >();
+  private readonly pending = new Map<number, Pending>();
   private next = 1;
   private buf = "";
   private stderr = "";
-  private tools: string[] = [];
   private text = "";
-  private readonly onTools: Array<(names: string[]) => void> = [];
-
+  private toolCalls = 0;
+  private readonly servers = new Set<string>();
+  private currentModel: string | undefined;
   private readonly decide: (params: unknown) => unknown;
+  private readonly onToolCall: () => void;
 
   constructor(
     bin: string,
     cwd: string,
     env: NodeJS.ProcessEnv,
+    argv: string[],
     decide: (params: unknown) => unknown,
+    onToolCall: () => void,
   ) {
     this.decide = decide;
-    this.child = spawn(bin, ["agent", "stdio"], {
+    this.onToolCall = onToolCall;
+    this.child = spawn(bin, argv, {
       cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],
@@ -229,6 +371,7 @@ class Session {
       const wait = this.pending.get(msg.id);
       this.pending.delete(msg.id);
       if (!wait) return;
+      if (wait.timer) clearTimeout(wait.timer);
       if (msg.error)
         wait.fail(new Error(msg.error.message || "Grok refused the request"));
       else wait.ok(msg.result);
@@ -242,15 +385,42 @@ class Session {
       });
       return;
     }
+    if (msg.method === "_x.ai/mcp/server_status") {
+      const name = (msg.params as { name?: unknown } | undefined)?.name;
+      if (typeof name === "string" && name) this.servers.add(name);
+      return;
+    }
+    if (msg.method === "_x.ai/models/update") {
+      const id = (msg.params as { currentModelId?: unknown } | undefined)
+        ?.currentModelId;
+      if (typeof id === "string") this.currentModel = id;
+      return;
+    }
     if (msg.method === "session/update") {
       const params = msg.params as
         | { update?: Record<string, unknown> }
         | undefined;
       const update = params?.update ?? (msg.params as Record<string, unknown>);
-      const listed = toolNames(update);
-      if (listed.length) {
-        this.tools = listed;
-        for (const fn of this.onTools.splice(0)) fn(listed);
+      if (update?.sessionUpdate === "tool_call") {
+        this.toolCalls++;
+        this.onToolCall();
+      }
+      if (update?.sessionUpdate === "model_changed") {
+        const id = update.model_id;
+        if (typeof id === "string") this.currentModel = id;
+      }
+      if (update?.sessionUpdate === "config_option_update") {
+        const opts = update.configOptions;
+        if (Array.isArray(opts)) {
+          const model = opts.find(
+            (o) =>
+              o &&
+              typeof o === "object" &&
+              (o as { id?: string }).id === "model",
+          ) as { currentValue?: string } | undefined;
+          if (typeof model?.currentValue === "string")
+            this.currentModel = model.currentValue;
+        }
       }
       const chunk = update?.content as { text?: string } | undefined;
       if (
@@ -265,38 +435,68 @@ class Session {
     this.child.stdin?.write(`${JSON.stringify(msg)}\n`);
   }
 
-  request(method: string, params: unknown): Promise<unknown> {
+  /**
+   * A JSON-RPC request. timeoutMs is the wait for this call; omit for no
+   * fixed timer (session/prompt), and pass abort to cancel with the turn.
+   */
+  request(
+    method: string,
+    params: unknown,
+    opts: { timeoutMs?: number; abort?: AbortSignal } = {},
+  ): Promise<unknown> {
     const id = this.next++;
     return new Promise((ok, fail) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        fail(new Error(`Grok didn't answer ${method}`));
-      }, START_MS);
-      this.pending.set(id, {
+      const pending: Pending = {
         ok: (v) => {
-          clearTimeout(timer);
+          if (pending.timer) clearTimeout(pending.timer);
+          opts.abort?.removeEventListener("abort", onAbort);
           ok(v);
         },
         fail: (e) => {
-          clearTimeout(timer);
+          if (pending.timer) clearTimeout(pending.timer);
+          opts.abort?.removeEventListener("abort", onAbort);
           fail(e);
         },
-      });
+      };
+      const onAbort = () => {
+        this.pending.delete(id);
+        pending.fail(new Error(`Grok didn't answer ${method}`));
+      };
+      if (opts.timeoutMs !== undefined && opts.timeoutMs > 0) {
+        pending.timer = setTimeout(() => {
+          this.pending.delete(id);
+          opts.abort?.removeEventListener("abort", onAbort);
+          fail(new Error(`Grok didn't answer ${method}`));
+        }, opts.timeoutMs);
+      }
+      opts.abort?.addEventListener("abort", onAbort, { once: true });
+      if (opts.abort?.aborted) {
+        onAbort();
+        return;
+      }
+      this.pending.set(id, pending);
       this.send({ jsonrpc: "2.0", id, method, params });
     });
   }
 
-  /** Tools already listed, or the next list, or nothing within the wait. */
-  async listedTools(already: unknown, waitMs: number): Promise<string[]> {
-    const names = toolNames(already);
-    if (names.length || this.tools.length) return names.length ? names : this.tools;
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => resolve(this.tools), waitMs);
-      this.onTools.push((got) => {
-        clearTimeout(timer);
-        resolve(got);
-      });
+  cancel(sessionId: string): void {
+    this.send({
+      jsonrpc: "2.0",
+      method: "session/cancel",
+      params: { sessionId },
     });
+  }
+
+  listedServers(): string[] {
+    return [...this.servers];
+  }
+
+  modelId(): string | undefined {
+    return this.currentModel;
+  }
+
+  steps(): number {
+    return this.toolCalls;
   }
 
   written(): string {
@@ -321,10 +521,8 @@ function foundryServer(mcpURL: string, token: string) {
   };
 }
 
-function allowFoundry(params: unknown): unknown {
-  const call = (params as { toolCall?: Record<string, unknown> } | undefined)
-    ?.toolCall;
-  const name = String(call?.title ?? call?.name ?? call?.toolName ?? "");
+/** Allow only Foundry MCP use_tool; deny when the server field is missing. */
+export function allowFoundry(params: unknown): unknown {
   const options =
     (
       params as
@@ -333,8 +531,8 @@ function allowFoundry(params: unknown): unknown {
     )?.options ?? [];
   const idOf = (o: { optionId?: string; id?: string; name?: string }) =>
     String(o.optionId ?? o.id ?? o.name ?? "");
-  const allow = /foundry|helix_foundry/i.test(name) && !dangerousTool(name);
   const pick = (re: RegExp) => options.find((o) => re.test(idOf(o)));
+  const allow = isFoundryPermission(params);
   const chosen = allow
     ? pick(/allow|approve|accept/i)
     : pick(/reject|deny|cancel/i);
@@ -379,6 +577,56 @@ const sessionsOf = (bin: string): Sessions => ({
     void bin;
   },
 });
+
+/** Env for a turn: owner MCP/skills/hooks off; auth path unread. */
+export function grokTurnEnv(
+  env: NodeJS.ProcessEnv,
+  home: string,
+  authPath: string,
+): NodeJS.ProcessEnv {
+  return {
+    ...env,
+    HOME: home,
+    GROK_AUTH_PATH: authPath,
+    GROK_DISABLE_AUTOUPDATER: "1",
+    GROK_MEMORY: "0",
+    GROK_MANAGED_MCPS_ENABLED: "0",
+    GROK_CURSOR_MCPS_ENABLED: "0",
+    GROK_CLAUDE_MCPS_ENABLED: "0",
+    GROK_CODEX_MCPS_ENABLED: "0",
+    GROK_CURSOR_SKILLS_ENABLED: "0",
+    GROK_CLAUDE_SKILLS_ENABLED: "0",
+    GROK_CODEX_SKILLS_ENABLED: "0",
+    GROK_CURSOR_HOOKS_ENABLED: "0",
+    GROK_CLAUDE_HOOKS_ENABLED: "0",
+    GROK_CODEX_HOOKS_ENABLED: "0",
+    GROK_CURSOR_AGENTS_ENABLED: "0",
+    GROK_CLAUDE_AGENTS_ENABLED: "0",
+    GROK_CODEX_AGENTS_ENABLED: "0",
+    GROK_WEB_FETCH: "0",
+    GROK_WRITE_FILE: "0",
+    GROK_BACKEND_SEARCH: "0",
+    GROK_DEFAULT_PERMISSION_MODE: "ask",
+  };
+}
+
+async function prepareHome(base: string): Promise<{
+  home: string;
+  profile: string;
+}> {
+  const home = await mkdtemp(join(base, "grok-home-"));
+  await mkdir(join(home, ".grok"), { recursive: true });
+  await mkdir(join(home, ".cursor"), { recursive: true });
+  await writeFile(join(home, ".grok", "config.toml"), HOME_CONFIG, "utf8");
+  await writeFile(
+    join(home, ".cursor", "mcp.json"),
+    '{"mcpServers":{}}\n',
+    "utf8",
+  );
+  const profile = join(home, "foundry-turn.md");
+  await writeFile(profile, AGENT_PROFILE, "utf8");
+  return { home, profile };
+}
 
 /** The Grok CLI as the loop drives it, including a device sign-in. */
 export type GrokCli = Cli & {
@@ -443,8 +691,7 @@ export async function deviceLogin(
   });
   const code = await done;
   if (signal?.aborted) return;
-  if (code === 0)
-    await post({ id, status: "signed_in" }).catch(() => {});
+  if (code === 0) await post({ id, status: "signed_in" }).catch(() => {});
   else
     await post({
       id,
@@ -455,20 +702,49 @@ export async function deviceLogin(
 
 /** A Grok CLI at bin. */
 export function grokCli(bin: string, env: NodeJS.ProcessEnv): GrokCli {
+  const realHome = env.HOME || homedir();
+  const authPath = join(realHome, ".grok", "auth.json");
   return {
     runtime: "grok",
     account: () => grokAccount(bin, env),
     sessions: sessionsOf(bin),
     login: (id, post, signal) => deviceLogin(bin, env, id, post, signal),
     async run(turn, ctx, report): Promise<Ran> {
-      const session = new Session(bin, ctx.cwd, env, allowFoundry);
+      const prepared = await prepareHome(tmpdir());
+      const turnEnv = grokTurnEnv(env, prepared.home, authPath);
+      const argv = [
+        "agent",
+        "--agent-profile",
+        prepared.profile,
+        ...(turn.model ? ["-m", turn.model] : []),
+        "stdio",
+      ];
+      let overSteps = false;
+      let sessionId = "";
+      const session = new Session(
+        bin,
+        ctx.cwd,
+        turnEnv,
+        argv,
+        allowFoundry,
+        () => {
+          if (session.steps() > turn.max_steps) {
+            overSteps = true;
+            if (sessionId) session.cancel(sessionId);
+          }
+        },
+      );
       const stop = () => session.kill();
       ctx.abort.signal.addEventListener("abort", stop, { once: true });
       try {
-        const init = (await session.request("initialize", {
-          protocolVersion: 1,
-          clientInfo: { name: "foundry-agent-host", version: "0" },
-        })) as { isAuthenticated?: boolean } | undefined;
+        const init = (await session.request(
+          "initialize",
+          {
+            protocolVersion: 1,
+            clientInfo: { name: "foundry-agent-host", version: "0" },
+          },
+          { timeoutMs: START_MS, abort: ctx.abort.signal },
+        )) as { isAuthenticated?: boolean } | undefined;
         if (init?.isAuthenticated === false)
           return {
             end: { end: "failed", failure: "signed_out" },
@@ -480,59 +756,116 @@ export function grokCli(bin: string, env: NodeJS.ProcessEnv): GrokCli {
         let created: unknown;
         if (turn.resume) {
           try {
-            created = await session.request("session/load", {
-              sessionId: turn.resume,
-              cwd: ctx.cwd,
-              mcpServers,
-            });
+            created = await session.request(
+              "session/load",
+              {
+                sessionId: turn.resume,
+                cwd: ctx.cwd,
+                mcpServers,
+              },
+              { timeoutMs: START_MS, abort: ctx.abort.signal },
+            );
             resumed = true;
           } catch {
             created = undefined;
           }
         }
         if (!resumed) {
-          created = await session.request("session/new", {
-            cwd: ctx.cwd,
-            mcpServers,
-            ...(turn.model ? { model: turn.model } : {}),
-          });
+          created = await session.request(
+            "session/new",
+            {
+              cwd: ctx.cwd,
+              mcpServers,
+            },
+            { timeoutMs: START_MS, abort: ctx.abort.signal },
+          );
         }
-        const sessionId = String(
+        sessionId = String(
           (created as { sessionId?: string } | undefined)?.sessionId ??
             turn.resume ??
             "",
         );
         if (sessionId)
           await writeFile(join(ctx.cwd, SESSION_FILE), sessionId, "utf8");
-        const tools = await session.listedTools(created, 2_000);
-        const danger = tools.filter(dangerousTool);
-        if (danger.length || tools.length === 0)
+        const fromNew = modelsFromSession(created);
+        if (turn.model) {
+          await session.request(
+            "session/set_config_option",
+            {
+              sessionId,
+              configId: "model",
+              value: turn.model,
+            },
+            { timeoutMs: START_MS, abort: ctx.abort.signal },
+          );
+          const current = session.modelId() ?? fromNew.current;
+          if (current !== turn.model)
+            return {
+              end: {
+                end: "failed",
+                failure: "cli_error",
+                detail: `Grok is on ${current || "its default"}, not ${turn.model}, so Foundry didn't send the prompt.`,
+              },
+              steps: 0,
+              sessionId,
+            };
+        }
+        // MCP status arrives after session/new; wait until Foundry is listed.
+        await waitFor(
+          () => session.listedServers().includes(FOUNDRY_MCP),
+          2_000,
+          ctx.abort.signal,
+        );
+        const off = unheldServers(session.listedServers());
+        if (off.length)
           return {
             end: {
               end: "failed",
               failure: "cli_error",
-              detail: danger.length
-                ? `Grok still offers ${danger.join(", ")}, so Foundry didn't send the prompt.`
-                : "Grok didn't list this session's tools, so Foundry didn't send the prompt.",
+              detail:
+                off[0] === "(none)"
+                  ? "Grok didn't attach Foundry's tools, so Foundry didn't send the prompt."
+                  : `Grok still offers other MCP servers (${off.join(", ")}), so Foundry didn't send the prompt.`,
             },
             steps: 0,
             sessionId,
           };
-        const result = await session.request("session/prompt", {
-          sessionId,
-          prompt: [{ type: "text", text: promptText(turn, resumed) }],
-        });
+        const deadlineMs = Date.parse(turn.deadline);
+        const remain = Number.isFinite(deadlineMs)
+          ? Math.max(1_000, deadlineMs - Date.now())
+          : undefined;
+        const result = await session.request(
+          "session/prompt",
+          {
+            sessionId,
+            prompt: [{ type: "text", text: promptText(turn, resumed) }],
+          },
+          {
+            // No fixed 60s on the prompt: the turn's deadline and abort bound it.
+            ...(remain !== undefined ? { timeoutMs: remain } : {}),
+            abort: ctx.abort.signal,
+          },
+        );
+        if (overSteps || session.steps() > turn.max_steps)
+          return {
+            end: { end: "stopped", reason: "max_steps" },
+            steps: session.steps(),
+            sessionId,
+          };
         const text = session.written();
         if (text) {
           report.delta(1, text);
           await report.said(1, text);
         }
-        return { end: stopOf(result), steps: text ? 1 : 0, sessionId };
+        return {
+          end: stopOf(result),
+          steps: Math.max(session.steps(), text ? 1 : 0),
+          sessionId,
+        };
       } catch (e) {
         const words = `${(e as Error).message} ${session.lastWords()}`;
-        const signedOut = /not signed|sign in|unauthenticated|login required/i.test(
-          words,
-        );
+        const signedOut =
+          /not signed|sign in|unauthenticated|login required/i.test(words);
         return {
           end: {
             end: "failed",
@@ -541,14 +874,30 @@ export function grokCli(bin: string, env: NodeJS.ProcessEnv): GrokCli {
               ? { detail: words.trim().slice(0, 400) }
               : {}),
           },
-          steps: 0,
-          sessionId: "",
+          steps: session.steps(),
+          sessionId,
         };
       } finally {
         ctx.abort.signal.removeEventListener("abort", stop);
         session.kill();
         await session.exitCode;
+        await rm(prepared.home, { recursive: true, force: true }).catch(
+          () => {},
+        );
       }
     },
   };
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function waitFor(
+  ready: () => boolean,
+  ms: number,
+  abort?: AbortSignal,
+): Promise<void> {
+  const end = Date.now() + ms;
+  while (!ready() && Date.now() < end && !abort?.aborted) await wait(50);
 }

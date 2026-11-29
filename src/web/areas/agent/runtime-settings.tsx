@@ -71,8 +71,7 @@ const DESCRIPTIONS: Record<AgentRuntime, string> = {
     "Runs Claude Code on your computer, through Foundry’s helper, signed in to your own Claude account. Its turns count against your Claude plan’s usage limits, or bill your API account if Claude Code signs in with a key, not the workspace’s Founder budget. Check that your plan’s terms allow it.",
   codex:
     "Runs Codex on your computer, through Foundry’s helper, signed in to your own ChatGPT account. It runs with your own Codex setup, its shell off. Its turns count against your ChatGPT plan’s Codex limits, not the workspace’s Founder budget, and only ever come from this computer.",
-  grok:
-    "Runs Grok on your computer, through Foundry’s helper, signed in to your own Grok account. Its turns count against that account, not the workspace’s Founder budget. Signed out, run grok login --device-auth on that computer, or sign in here.",
+  grok: "Runs Grok on your computer, through Foundry’s helper, signed in to your own Grok account. Its turns count against that account, not the workspace’s Founder budget. Signed out, run grok login --device-auth on that computer, or sign in here.",
 };
 
 /** What Codex runs with, as the owner confirms it and the settings say it after. */
@@ -454,8 +453,7 @@ function StartHelper({ runtime }: { runtime: AgentHelperRuntime }) {
 function UpdateCodex({ where }: { where: ThreadRuntime }) {
   const o = where.helper;
   const cli = RUNTIMES[where.runtime].cli || "The CLI";
-  const check =
-    where.runtime === "grok" ? "grok --version" : "codex --version";
+  const check = where.runtime === "grok" ? "grok --version" : "codex --version";
   const update = where.runtime === "grok" ? GROK_UPDATE : CODEX_UPDATE;
   return where.state === "unstarted" ? (
     <div className="ag-pairing" role="status">

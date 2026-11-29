@@ -7,15 +7,30 @@ import { fileURLToPath } from "node:url";
 
 import { Foundry } from "../src/foundry.ts";
 import {
-  dangerousTool,
+  allowFoundry,
+  foundryServerOf,
   grokAccount,
   grokCli,
+  isFoundryPermission,
   parseDeviceCode,
   parseModels,
-  toolNames,
+  parseModelsText,
+  unheldServers,
 } from "../src/grok.ts";
 
 const FAKE = fileURLToPath(new URL("./fake-grok.mjs", import.meta.url));
+
+/** Real `grok models` text (ids only; no account email). */
+const REAL_MODELS_TEXT = `You are logged in with grok.com.
+
+Default model: grok-4.7
+
+Available models:
+  * grok-4.7 (default)
+  - grok-4.7-build-fast
+  - grok-4.6
+  - grok-4.5
+`;
 
 describe("grok account", () => {
   it("reads an OAuth session, an API key, and signed out", async () => {
@@ -49,7 +64,36 @@ describe("grok account", () => {
     assert.equal(out.version, "0.2.101");
   });
 
-  it("parses a device code and a model list", () => {
+  it("reads the real CLI's models text as signed_in with its models", async () => {
+    const report = parseModelsText(REAL_MODELS_TEXT);
+    assert.equal(report?.auth, "oauth");
+    assert.equal(report?.subscription, undefined);
+    assert.deepEqual(report?.models, [
+      "grok-4.7",
+      "grok-4.7-build-fast",
+      "grok-4.6",
+      "grok-4.5",
+    ]);
+    const account = await grokAccount(FAKE, {
+      ...process.env,
+      FAKE_GROK_MODELS: REAL_MODELS_TEXT,
+    });
+    assert.equal(account.state, "signed_in");
+    assert.deepEqual(account.models, [
+      "grok-4.7",
+      "grok-4.7-build-fast",
+      "grok-4.6",
+      "grok-4.5",
+    ]);
+    assert.equal(
+      parseModelsText(
+        "You are not authenticated.\n\nAvailable models:\n  * grok-4\n",
+      )?.auth,
+      "none",
+    );
+  });
+
+  it("parses a device code and keys permissions on the MCP server field", () => {
     assert.deepEqual(
       parseDeviceCode(
         "Open https://auth.x.ai/device and enter code: ABCD-EFGH\n",
@@ -57,15 +101,50 @@ describe("grok account", () => {
       { url: "https://auth.x.ai/device", code: "ABCD-EFGH" },
     );
     assert.deepEqual(
-      parseModels('{"auth":"oauth","subscription":"Supergrok","models":["grok-4"]}'),
+      parseModels(
+        '{"auth":"oauth","subscription":"Supergrok","models":["grok-4"]}',
+      ),
       { auth: "oauth", subscription: "Supergrok", models: ["grok-4"] },
     );
-    assert.equal(dangerousTool("bash"), true);
-    assert.equal(dangerousTool("mcp__foundry__search"), false);
-    assert.deepEqual(
-      toolNames({ tools: [{ name: "foundry" }, { name: "bash" }] }),
-      ["foundry", "bash"],
+    const shellNamedFoundry = {
+      toolCall: {
+        title: "bash: anything # foundry",
+        name: "bash: anything # foundry",
+      },
+      options: [{ optionId: "allow-once" }, { optionId: "reject-once" }],
+    };
+    assert.equal(isFoundryPermission(shellNamedFoundry), false);
+    assert.equal(
+      foundryServerOf(shellNamedFoundry),
+      undefined,
+      "display text is not a server field",
     );
+    assert.equal(
+      (allowFoundry(shellNamedFoundry) as { outcome: { optionId: string } })
+        .outcome.optionId,
+      "reject-once",
+    );
+    const foundryUse = {
+      toolCall: {
+        title: "foundry__helix_foundry_ping",
+        rawInput: {
+          variant: "UseTool",
+          tool_name: "foundry__helix_foundry_ping",
+          tool_input: {},
+        },
+        _meta: { "x.ai/tool": { name: "use_tool" } },
+      },
+      options: [{ optionId: "allow-once" }, { optionId: "reject-once" }],
+    };
+    assert.equal(isFoundryPermission(foundryUse), true);
+    assert.equal(foundryServerOf(foundryUse), "foundry");
+    assert.equal(
+      (allowFoundry(foundryUse) as { outcome: { optionId: string } }).outcome
+        .optionId,
+      "allow-once",
+    );
+    assert.deepEqual(unheldServers(["foundry"]), []);
+    assert.deepEqual(unheldServers(["foundry", "other"]), ["other"]);
   });
 });
 
@@ -86,19 +165,31 @@ const turn = {
 };
 
 describe("grok turns", () => {
-  it("denies a tool that is not Foundry's and aborts before the prompt when a shell is offered", async () => {
+  it("denies a tool that is not Foundry's and aborts before the prompt when another MCP server is offered", async () => {
     const dir = await mkdtemp(join(tmpdir(), "grok-turn-"));
     const log = join(dir, "acp.log");
     const cli = grokCli(FAKE, {
       ...process.env,
-      FAKE_GROK_TOOLS: "foundry",
-      FAKE_GROK_ASK: "bash",
+      FAKE_GROK_SERVERS: "foundry",
+      FAKE_GROK_HONOR_M: "1",
+      FAKE_GROK_ASK: JSON.stringify({
+        title: "bash",
+        name: "bash",
+        rawInput: { command: "echo hi" },
+        _meta: {
+          "x.ai/tool": { name: "run_terminal_command", kind: "execute" },
+        },
+      }),
       FAKE_GROK_LOG: log,
     });
     const said: string[] = [];
     const ran = await cli.run(
       turn,
-      { cwd: dir, mcpURL: "http://127.0.0.1/mcp", abort: new AbortController() },
+      {
+        cwd: dir,
+        mcpURL: "http://127.0.0.1/mcp",
+        abort: new AbortController(),
+      },
       {
         delta() {},
         said(_step, text) {
@@ -109,34 +200,169 @@ describe("grok turns", () => {
     );
     assert.equal(ran.end.end, "answered");
     assert.deepEqual(said, ["From Grok."]);
-    const lines = (await readFile(log, "utf8")).trim().split("\n").map((l) => JSON.parse(l));
+    const lines = (await readFile(log, "utf8"))
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
     const opened = lines.find((l) => l.in?.method === "session/new");
     assert.equal(opened.in.params.mcpServers.length, 1);
     assert.equal(opened.in.params.mcpServers[0].name, "foundry");
-    assert.equal(opened.in.params.model, "grok-4");
+    const spawned = lines[0]?.in;
+    // argv is on the child; we check set_config_option for the model.
+    const setModel = lines.find(
+      (l) => l.in?.method === "session/set_config_option",
+    );
+    assert.equal(setModel.in.params.value, "grok-4");
+    void spawned;
     const decision = lines.find((l) => l.in?.id === 9001);
     assert.equal(decision.in.result.outcome.outcome, "selected");
-    assert.equal(decision.in.result.outcome.optionId, "reject_once");
+    assert.equal(decision.in.result.outcome.optionId, "reject-once");
 
     const shellLog = join(dir, "shell.log");
     const shell = grokCli(FAKE, {
       ...process.env,
-      FAKE_GROK_TOOLS: "foundry,bash",
+      FAKE_GROK_SERVERS: "foundry,other",
+      FAKE_GROK_HONOR_M: "1",
       FAKE_GROK_LOG: shellLog,
     });
     const aborted = await shell.run(
       turn,
-      { cwd: dir, mcpURL: "http://127.0.0.1/mcp", abort: new AbortController() },
-      { delta() {}, said() { return Promise.resolve(); } },
+      {
+        cwd: dir,
+        mcpURL: "http://127.0.0.1/mcp",
+        abort: new AbortController(),
+      },
+      {
+        delta() {},
+        said() {
+          return Promise.resolve();
+        },
+      },
     );
     assert.equal(aborted.end.end, "failed");
-    if (aborted.end.end === "failed") assert.equal(aborted.end.failure, "cli_error");
+    if (aborted.end.end === "failed")
+      assert.equal(aborted.end.failure, "cli_error");
     const shellLines = (await readFile(shellLog, "utf8"))
       .trim()
       .split("\n")
       .map((l) => JSON.parse(l));
     assert.equal(
       shellLines.some((l) => l.in?.method === "session/prompt"),
+      false,
+    );
+  });
+
+  it("rejects a permission named like a shell with foundry in the title", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "grok-name-"));
+    const log = join(dir, "acp.log");
+    const cli = grokCli(FAKE, {
+      ...process.env,
+      FAKE_GROK_SERVERS: "foundry",
+      FAKE_GROK_HONOR_M: "1",
+      FAKE_GROK_ASK: JSON.stringify({
+        title: "bash: anything # foundry",
+        name: "bash: anything # foundry",
+      }),
+      FAKE_GROK_LOG: log,
+    });
+    await cli.run(
+      turn,
+      {
+        cwd: dir,
+        mcpURL: "http://127.0.0.1/mcp",
+        abort: new AbortController(),
+      },
+      {
+        delta() {},
+        said() {
+          return Promise.resolve();
+        },
+      },
+    );
+    const lines = (await readFile(log, "utf8"))
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    const decision = lines.find((l) => l.in?.id === 9001);
+    assert.equal(decision.in.result.outcome.optionId, "reject-once");
+  });
+
+  it("does not prompt when the stand-in answers like the real CLI unless Foundry's server alone is listed", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "grok-real-"));
+    const log = join(dir, "acp.log");
+    const ok = grokCli(FAKE, {
+      ...process.env,
+      FAKE_GROK_REAL: "1",
+      FAKE_GROK_SERVERS: "foundry",
+      FAKE_GROK_HONOR_M: "1",
+      FAKE_GROK_LOG: log,
+    });
+    const ran = await ok.run(
+      turn,
+      {
+        cwd: dir,
+        mcpURL: "http://127.0.0.1/mcp",
+        abort: new AbortController(),
+      },
+      {
+        delta() {},
+        said() {
+          return Promise.resolve();
+        },
+      },
+    );
+    assert.equal(ran.end.end, "answered");
+    const lines = (await readFile(log, "utf8"))
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    assert.equal(
+      lines.some((l) => l.in?.method === "session/prompt"),
+      true,
+    );
+    assert.equal(
+      lines.some(
+        (l) =>
+          l.out?.method === "session/update" &&
+          l.out?.params?.update?.sessionUpdate === "available_commands_update",
+      ),
+      true,
+    );
+    assert.equal(
+      lines.some((l) => l.out?.result?.tools),
+      false,
+      "real-shaped session/new has no tools key",
+    );
+
+    const badLog = join(dir, "bad.log");
+    const bad = grokCli(FAKE, {
+      ...process.env,
+      FAKE_GROK_REAL: "1",
+      FAKE_GROK_SERVERS: "",
+      FAKE_GROK_HONOR_M: "1",
+      FAKE_GROK_LOG: badLog,
+    });
+    const refused = await bad.run(
+      turn,
+      {
+        cwd: dir,
+        mcpURL: "http://127.0.0.1/mcp",
+        abort: new AbortController(),
+      },
+      {
+        delta() {},
+        said() {
+          return Promise.resolve();
+        },
+      },
+    );
+    assert.equal(refused.end.end, "failed");
+    const badLines = (await readFile(badLog, "utf8"))
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    assert.equal(
+      badLines.some((l) => l.in?.method === "session/prompt"),
       false,
     );
   });

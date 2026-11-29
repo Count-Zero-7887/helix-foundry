@@ -167,10 +167,7 @@ export class Foundry {
       host_id: string;
       name: string;
       grok_login_id?: string;
-    }>(
-      "/agent-host/hello",
-      { runtimes, version, accounts },
-    );
+    }>("/agent-host/hello", { runtimes, version, accounts });
     if (!out)
       throw new FoundryError(
         "internal",

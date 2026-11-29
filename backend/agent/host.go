@@ -266,8 +266,8 @@ func ValidHostAccounts(accounts []HostAccount, runtimes []model.FoundryAgentRunt
 			return fmt.Errorf("a CLI's version is at most %d printable ASCII bytes", maxCLIVersionBytes)
 		case len(a.Models) > 0 && a.Runtime != model.FoundryAgentRuntimeGrok:
 			return errors.New("only a Grok account lists models")
-		case len(a.Models) > 32:
-			return errors.New("a Grok account lists at most 32 models")
+		case len(a.Models) > 128:
+			return errors.New("a Grok account lists at most 128 models")
 		}
 		listed := map[string]struct{}{}
 		for _, m := range a.Models {
