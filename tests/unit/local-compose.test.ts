@@ -480,14 +480,31 @@ describe.skipIf(!compose)("local/compose.yaml's secrets", () => {
 // directory and the AI default alone, and healthy once its readiness probe
 // answers on the pod's loopback.
 describe.skipIf(!compose)("local/compose.yaml's foundry", () => {
+  // Site and foundry (and init-secrets, which uses the foundry image) are
+  // built from this checkout under localhost/ names no public registry
+  // serves. FOUNDRY_IMAGE still overrides as given.
   it("runs the foundry image, FOUNDRY_IMAGE's when set", () => {
-    expect(composed({}).services.foundry.image).toMatch(
-      /^ghcr\.io\/helixdb\/foundry:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$/,
+    const { services } = composed({});
+    expect(services.site.image).toBe("localhost/helix-foundry/site:local");
+    expect(services.foundry.image).toBe(
+      "localhost/helix-foundry/foundry:local",
+    );
+    expect(services["init-secrets"].image).toBe(
+      "localhost/helix-foundry/foundry:local",
     );
     expect(
       composed({ FOUNDRY_IMAGE: "ghcr.io/helixdb/foundry:1.2.3" }).services
         .foundry.image,
     ).toBe("ghcr.io/helixdb/foundry:1.2.3");
+  });
+
+  // The pair the backend's contract needs: agent 0.1.4 and HelixDB v0.0.18.
+  it("defaults the agent and HelixDB to the matching release pair", () => {
+    const { services } = composed({});
+    expect(services["ontology-agent"].image).toContain(
+      "ontology-agent:0.1.4@sha256:",
+    );
+    expect(services.helix.image).toContain("helixdb:v0.0.18@sha256:");
   });
 
   // An override is used as given, a plain tag too: tests/stack/run.sh runs
@@ -601,10 +618,21 @@ describe.skipIf(!compose)("local/compose.yaml's ollama profile", () => {
     FOUNDRY_AI_MODEL: "qwen3.5:4b",
   };
 
-  // Every image, Helix's releases and the others, is pinned by its tag and
-  // digest: a tag alone could be pushed again under a running install.
+  // Every pulled image is pinned by its tag and digest: a tag alone could
+  // be pushed again under a running install. Site, foundry and init-secrets
+  // are built here under localhost/ plain tags, which no registry serves.
   it("pins every service's image by tag and digest", () => {
+    const localBuilt = new Set(["site", "foundry", "init-secrets"]);
+    const localNames: Record<string, string> = {
+      site: "localhost/helix-foundry/site:local",
+      foundry: "localhost/helix-foundry/foundry:local",
+      "init-secrets": "localhost/helix-foundry/foundry:local",
+    };
     for (const [name, service] of Object.entries(composed(OLLAMA).services)) {
+      if (localBuilt.has(name)) {
+        expect(service.image, name).toBe(localNames[name]);
+        continue;
+      }
       expect(service.image, name).toMatch(
         /^(?:[^@\s]*\/)?[^/:@\s]+:[^/:@\s]+@sha256:[0-9a-f]{64}$/,
       );
