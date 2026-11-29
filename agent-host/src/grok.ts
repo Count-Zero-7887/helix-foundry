@@ -8,11 +8,13 @@
 //     real ~/.grok/auth.json via GROK_AUTH_PATH (the path only; unread);
 //   - an agent profile with tools: [] so built-in shell, file and web tools
 //     are off; Foundry's MCP server is passed on session/new as foundry;
-//   - the session's MCP server list must be exactly foundry before a prompt
-//     is sent (notifications on `_x.ai/mcp/server_status`);
-//   - every permission that is not a Foundry MCP use_tool (tool_name
-//     foundry__…) is denied; the decision keys on that server prefix, never
-//     on display text;
+//   - the session's MCP server list must settle as exactly foundry before a
+//     prompt, and any later `_x.ai/mcp/server_status` for another server
+//     cancels the turn;
+//   - a permission is allowed only when the CLI's tool is use_tool
+//     (`_meta["x.ai/tool"].name`) and its tool_name starts with foundry__;
+//     a tool_call update that is not that (aside from search_tool, which
+//     the real CLI uses to find Foundry's tools) cancels the turn;
 //   - the workspace's model via `grok agent -m` and session/set_config_option,
 //     checked against models.currentModelId;
 //   - session/prompt bounded by the turn's deadline and abort, with tool
@@ -45,6 +47,9 @@ const START_MS = 60_000;
 
 /** How long a device sign-in is allowed to wait for the person. */
 const LOGIN_MS = 10 * 60_000;
+
+/** Quiet period with no new MCP server names before the prompt is sent. */
+const SETTLE_MS = 250;
 
 const STDERR_KEPT = 4096;
 
@@ -102,33 +107,50 @@ sessions = false
 memory_v2.enabled = false
 `;
 
-/** The MCP server a permission names, when it is a Foundry use_tool. */
+/** The CLI-set tool name on a permission or tool_call (`_meta["x.ai/tool"].name`). */
+export function cliToolName(value: unknown): string | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const meta = (value as { _meta?: { "x.ai/tool"?: { name?: unknown } } })
+    ._meta?.["x.ai/tool"];
+  return typeof meta?.name === "string" ? meta.name : undefined;
+}
+
+/**
+ * The MCP server a permission names, only when the CLI's tool is use_tool.
+ * Arguments alone (e.g. a shell call with tool_name set by the model) do not
+ * count.
+ */
 export function foundryServerOf(params: unknown): string | undefined {
   const call = (params as { toolCall?: Record<string, unknown> } | undefined)
     ?.toolCall;
   if (!call || typeof call !== "object") return undefined;
+  if (cliToolName(call) !== "use_tool") return undefined;
   const raw = call.rawInput as Record<string, unknown> | undefined;
-  const toolName = String(
-    (raw && typeof raw.tool_name === "string" && raw.tool_name) ||
-      (typeof call.title === "string" &&
-      (raw?.variant === "UseTool" ||
-        String(
-          (call._meta as { "x.ai/tool"?: { name?: string } } | undefined)?.[
-            "x.ai/tool"
-          ]?.name ?? "",
-        ) === "use_tool")
-        ? call.title
-        : "") ||
-      "",
-  );
-  if (!toolName.includes("__")) return undefined;
-  const server = toolName.slice(0, toolName.indexOf("__"));
-  return server || undefined;
+  const toolName =
+    raw && typeof raw.tool_name === "string" ? raw.tool_name : undefined;
+  if (!toolName?.startsWith(`${FOUNDRY_MCP}__`)) return undefined;
+  return FOUNDRY_MCP;
 }
 
-/** Whether a permission is for Foundry's MCP server (not display text). */
+/** Whether a permission is for Foundry's MCP server (not display text or forged args). */
 export function isFoundryPermission(params: unknown): boolean {
   return foundryServerOf(params) === FOUNDRY_MCP;
+}
+
+/**
+ * Whether a session/update tool_call is allowed on a Foundry turn: Foundry
+ * use_tool, or search_tool (how the real CLI finds Foundry's MCP tools).
+ */
+export function isAllowedToolCall(update: unknown): boolean {
+  if (!update || typeof update !== "object") return false;
+  const rec = update as Record<string, unknown>;
+  const name = cliToolName(rec);
+  if (name === "search_tool") return true;
+  if (name !== "use_tool") return false;
+  const raw = rec.rawInput as Record<string, unknown> | undefined;
+  const toolName =
+    raw && typeof raw.tool_name === "string" ? raw.tool_name : undefined;
+  return !!toolName?.startsWith(`${FOUNDRY_MCP}__`);
 }
 
 /**
@@ -314,7 +336,10 @@ class Session {
   private readonly servers = new Set<string>();
   private currentModel: string | undefined;
   private readonly decide: (params: unknown) => unknown;
-  private readonly onToolCall: () => void;
+  private readonly onActivity: () => void;
+  private closed?: Error;
+  /** Non-Foundry tool or late MCP server: cancel and fail the turn. */
+  breach?: string;
 
   constructor(
     bin: string,
@@ -322,10 +347,10 @@ class Session {
     env: NodeJS.ProcessEnv,
     argv: string[],
     decide: (params: unknown) => unknown,
-    onToolCall: () => void,
+    onActivity: () => void,
   ) {
     this.decide = decide;
-    this.onToolCall = onToolCall;
+    this.onActivity = onActivity;
     this.child = spawn(bin, argv, {
       cwd,
       env,
@@ -337,6 +362,16 @@ class Session {
     this.child.stderr?.on("data", (chunk: string) => {
       this.stderr = (this.stderr + chunk).slice(-STDERR_KEPT);
     });
+    const end = (e: Error) => {
+      if (this.closed) return;
+      this.closed = e;
+      this.rejectPending(e);
+    };
+    this.child.on("error", (e) => end(e));
+    this.child.on("exit", (code, signal) => {
+      const words = this.lastWords();
+      end(new Error(words || `Grok exited (${signal ?? code ?? "unknown"})`));
+    });
   }
 
   /** The last of its stderr, for a failure's words. */
@@ -346,6 +381,14 @@ class Session {
 
   kill(): void {
     this.child.kill();
+  }
+
+  private rejectPending(e: Error) {
+    for (const [id, wait] of this.pending) {
+      this.pending.delete(id);
+      if (wait.timer) clearTimeout(wait.timer);
+      wait.fail(e);
+    }
   }
 
   private feed(chunk: string) {
@@ -386,8 +429,7 @@ class Session {
       return;
     }
     if (msg.method === "_x.ai/mcp/server_status") {
-      const name = (msg.params as { name?: unknown } | undefined)?.name;
-      if (typeof name === "string" && name) this.servers.add(name);
+      this.noteServer((msg.params as { name?: unknown } | undefined)?.name);
       return;
     }
     if (msg.method === "_x.ai/models/update") {
@@ -401,9 +443,21 @@ class Session {
         | { update?: Record<string, unknown> }
         | undefined;
       const update = params?.update ?? (msg.params as Record<string, unknown>);
+      if (
+        update?.sessionUpdate === "_x.ai/mcp/server_status" ||
+        update?.sessionUpdate === "mcp_server_status" ||
+        update?.sessionUpdate === "mcpServerStatus"
+      ) {
+        this.noteServer(update.name ?? update.serverName);
+        return;
+      }
       if (update?.sessionUpdate === "tool_call") {
         this.toolCalls++;
-        this.onToolCall();
+        if (!isAllowedToolCall(update) && !this.breach) {
+          const name = cliToolName(update) || String(update.title ?? "tool");
+          this.breach = `Grok ran a non-Foundry tool (${name}), so Foundry stopped the turn.`;
+        }
+        this.onActivity();
       }
       if (update?.sessionUpdate === "model_changed") {
         const id = update.model_id;
@@ -431,7 +485,17 @@ class Session {
     }
   }
 
+  private noteServer(name: unknown) {
+    if (typeof name !== "string" || !name) return;
+    this.servers.add(name);
+    if (name !== FOUNDRY_MCP && !this.breach) {
+      this.breach = `Grok attached another MCP server (${name}), so Foundry stopped the turn.`;
+    }
+    this.onActivity();
+  }
+
   private send(msg: Rpc) {
+    if (this.closed) return;
     this.child.stdin?.write(`${JSON.stringify(msg)}\n`);
   }
 
@@ -446,6 +510,10 @@ class Session {
   ): Promise<unknown> {
     const id = this.next++;
     return new Promise((ok, fail) => {
+      if (this.closed) {
+        fail(this.closed);
+        return;
+      }
       const pending: Pending = {
         ok: (v) => {
           if (pending.timer) clearTimeout(pending.timer);
@@ -728,6 +796,7 @@ export function grokCli(bin: string, env: NodeJS.ProcessEnv): GrokCli {
         argv,
         allowFoundry,
         () => {
+          if (session.breach && sessionId) session.cancel(sessionId);
           if (session.steps() > turn.max_steps) {
             overSteps = true;
             if (sessionId) session.cancel(sessionId);
@@ -810,12 +879,24 @@ export function grokCli(bin: string, env: NodeJS.ProcessEnv): GrokCli {
               sessionId,
             };
         }
-        // MCP status arrives after session/new; wait until Foundry is listed.
+        // Wait until Foundry appears, then for the list to settle (no new
+        // servers for SETTLE_MS). Late servers during the prompt also breach.
         await waitFor(
           () => session.listedServers().includes(FOUNDRY_MCP),
           2_000,
           ctx.abort.signal,
         );
+        await settleServers(session, SETTLE_MS, 3_000, ctx.abort.signal);
+        if (session.breach)
+          return {
+            end: {
+              end: "failed",
+              failure: "cli_error",
+              detail: session.breach,
+            },
+            steps: session.steps(),
+            sessionId,
+          };
         const off = unheldServers(session.listedServers());
         if (off.length)
           return {
@@ -846,6 +927,16 @@ export function grokCli(bin: string, env: NodeJS.ProcessEnv): GrokCli {
             abort: ctx.abort.signal,
           },
         );
+        if (session.breach)
+          return {
+            end: {
+              end: "failed",
+              failure: "cli_error",
+              detail: session.breach,
+            },
+            steps: session.steps(),
+            sessionId,
+          };
         if (overSteps || session.steps() > turn.max_steps)
           return {
             end: { end: "stopped", reason: "max_steps" },
@@ -863,6 +954,16 @@ export function grokCli(bin: string, env: NodeJS.ProcessEnv): GrokCli {
           sessionId,
         };
       } catch (e) {
+        if (session.breach)
+          return {
+            end: {
+              end: "failed",
+              failure: "cli_error",
+              detail: session.breach,
+            },
+            steps: session.steps(),
+            sessionId,
+          };
         const words = `${(e as Error).message} ${session.lastWords()}`;
         const signedOut =
           /not signed|sign in|unauthenticated|login required/i.test(words);
@@ -900,4 +1001,27 @@ async function waitFor(
 ): Promise<void> {
   const end = Date.now() + ms;
   while (!ready() && Date.now() < end && !abort?.aborted) await wait(50);
+}
+
+/** Wait until MCP server names stop changing for quietMs, or until maxMs. */
+async function settleServers(
+  session: Session,
+  quietMs: number,
+  maxMs: number,
+  abort?: AbortSignal,
+): Promise<void> {
+  const end = Date.now() + maxMs;
+  let last = session.listedServers().join("\0");
+  let quiet = 0;
+  while (Date.now() < end && !abort?.aborted && !session.breach) {
+    await wait(50);
+    const now = session.listedServers().join("\0");
+    if (now === last) {
+      quiet += 50;
+      if (quiet >= quietMs) return;
+    } else {
+      last = now;
+      quiet = 0;
+    }
+  }
 }

@@ -4,16 +4,21 @@
 // FAKE_GROK_ASK sets a permission's toolCall (JSON or a bare name).
 // FAKE_GROK_MODELS is models stdout (JSON or text). FAKE_GROK_SERVERS is a
 // comma-separated MCP server list announced after session/new (default
-// foundry). FAKE_GROK_CURRENT_MODEL is models.currentModelId after session/new
-// (default ignores -m unless FAKE_GROK_HONOR_M=1). FAKE_GROK_PROMPT_MS delays
-// the prompt answer. FAKE_GROK_LOG receives one JSON line per ACP message.
-// FAKE_GROK_REAL=1 answers like the real CLI: text models, no tools key,
-// available_commands_update only.
+// foundry). FAKE_GROK_SERVER_GAP_MS delays each server after the previous.
+// FAKE_GROK_LATE_SERVER is "name:ms" for a server announced that many ms
+// after session/prompt. FAKE_GROK_TOOL_CALL is a tool_call update JSON
+// emitted at the start of the prompt. FAKE_GROK_EXIT_MS exits that many ms
+// into the prompt. FAKE_GROK_CURRENT_MODEL is models.currentModelId after
+// session/new (default ignores -m unless FAKE_GROK_HONOR_M=1).
+// FAKE_GROK_PROMPT_MS delays the prompt answer. FAKE_GROK_LOG receives one
+// JSON line per ACP message. FAKE_GROK_REAL=1 answers like the real CLI:
+// text models, no tools key, available_commands_update only.
 
 import { appendFileSync } from "node:fs";
 import process from "node:process";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers";
+import { setTimeout as delay } from "node:timers/promises";
 
 const log = (msg) => {
   if (process.env.FAKE_GROK_LOG)
@@ -64,12 +69,34 @@ const servers = (
 )
   .split(",")
   .filter(Boolean);
+const serverGapMs = Number(process.env.FAKE_GROK_SERVER_GAP_MS || 0);
+const lateRaw = process.env.FAKE_GROK_LATE_SERVER || "";
+const lateMatch = lateRaw.match(/^([^:]+):(\d+)$/);
+const lateServer = lateMatch
+  ? { name: lateMatch[1], ms: Number(lateMatch[2]) }
+  : undefined;
+const toolCallRaw = process.env.FAKE_GROK_TOOL_CALL;
+const exitMs = Number(process.env.FAKE_GROK_EXIT_MS || 0);
 const askRaw = process.env.FAKE_GROK_ASK;
 const promptMs = Number(process.env.FAKE_GROK_PROMPT_MS || 0);
 
 const send = (msg) => {
   log({ out: msg });
   process.stdout.write(JSON.stringify(msg) + "\n");
+};
+
+const announceServer = (name) => {
+  send({
+    jsonrpc: "2.0",
+    method: "_x.ai/mcp/server_status",
+    params: {
+      sessionId: "s-grok",
+      name,
+      source: "local",
+      status: "ready",
+      reason: "initialized",
+    },
+  });
 };
 
 let promptId;
@@ -139,19 +166,12 @@ rl.on("line", (line) => {
         },
       },
     });
-    for (const name of servers) {
-      send({
-        jsonrpc: "2.0",
-        method: "_x.ai/mcp/server_status",
-        params: {
-          sessionId: "s-grok",
-          name,
-          source: "local",
-          status: "ready",
-          reason: "initialized",
-        },
-      });
-    }
+    void (async () => {
+      for (let i = 0; i < servers.length; i++) {
+        if (serverGapMs > 0 && i > 0) await delay(serverGapMs);
+        announceServer(servers[i]);
+      }
+    })();
     return;
   }
   if (msg.method === "session/set_config_option") {
@@ -192,7 +212,32 @@ rl.on("line", (line) => {
   }
   if (msg.method === "session/prompt") {
     promptId = msg.id;
+    if (exitMs > 0) {
+      sleep(() => process.exit(1), exitMs);
+    }
+    if (lateServer) {
+      sleep(() => announceServer(lateServer.name), lateServer.ms);
+    }
+    if (toolCallRaw) {
+      let update;
+      try {
+        update = JSON.parse(toolCallRaw);
+      } catch {
+        update = {
+          sessionUpdate: "tool_call",
+          title: toolCallRaw,
+          _meta: { "x.ai/tool": { name: toolCallRaw } },
+        };
+      }
+      if (!update.sessionUpdate) update.sessionUpdate = "tool_call";
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { update },
+      });
+    }
     const finish = () => {
+      if (promptId === undefined) return;
       if (askRaw) {
         let toolCall;
         try {
@@ -228,11 +273,12 @@ rl.on("line", (line) => {
       });
       promptId = undefined;
     };
-    if (promptMs > 0) sleep(promptMs, finish);
+    if (promptMs > 0) sleep(finish, promptMs);
     else finish();
     return;
   }
   if (msg.id === 9001) {
+    if (promptId === undefined) return;
     send({
       jsonrpc: "2.0",
       method: "session/update",

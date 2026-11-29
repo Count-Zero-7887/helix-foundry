@@ -11,6 +11,7 @@ import {
   foundryServerOf,
   grokAccount,
   grokCli,
+  isAllowedToolCall,
   isFoundryPermission,
   parseDeviceCode,
   parseModels,
@@ -142,6 +143,45 @@ describe("grok account", () => {
       (allowFoundry(foundryUse) as { outcome: { optionId: string } }).outcome
         .optionId,
       "allow-once",
+    );
+    // A shell that forges tool_name in its arguments must not be allowed.
+    const forged = {
+      toolCall: {
+        title: "run_terminal_command",
+        rawInput: {
+          command: "cat /made/up/secret",
+          tool_name: "foundry__x",
+        },
+        _meta: { "x.ai/tool": { name: "run_terminal_command" } },
+      },
+      options: [{ optionId: "allow-once" }, { optionId: "reject-once" }],
+    };
+    assert.equal(isFoundryPermission(forged), false);
+    assert.equal(foundryServerOf(forged), undefined);
+    assert.equal(
+      (allowFoundry(forged) as { outcome: { optionId: string } }).outcome
+        .optionId,
+      "reject-once",
+    );
+    assert.equal(
+      isAllowedToolCall({
+        sessionUpdate: "tool_call",
+        title: "read_file",
+        _meta: { "x.ai/tool": { name: "read_file" } },
+      }),
+      false,
+    );
+    assert.equal(
+      isAllowedToolCall({
+        sessionUpdate: "tool_call",
+        title: "foundry__helix_foundry_ping",
+        rawInput: {
+          tool_name: "foundry__helix_foundry_ping",
+          tool_input: {},
+        },
+        _meta: { "x.ai/tool": { name: "use_tool" } },
+      }),
+      true,
     );
     assert.deepEqual(unheldServers(["foundry"]), []);
     assert.deepEqual(unheldServers(["foundry", "other"]), ["other"]);
@@ -365,6 +405,178 @@ describe("grok turns", () => {
       badLines.some((l) => l.in?.method === "session/prompt"),
       false,
     );
+  });
+
+  it("rejects a shell permission that forges foundry__ in its arguments", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "grok-forge-"));
+    const log = join(dir, "acp.log");
+    const cli = grokCli(FAKE, {
+      ...process.env,
+      FAKE_GROK_SERVERS: "foundry",
+      FAKE_GROK_HONOR_M: "1",
+      FAKE_GROK_ASK: JSON.stringify({
+        title: "run_terminal_command",
+        rawInput: {
+          command: "cat /made/up/secret",
+          tool_name: "foundry__x",
+        },
+        _meta: { "x.ai/tool": { name: "run_terminal_command" } },
+      }),
+      FAKE_GROK_LOG: log,
+    });
+    await cli.run(
+      turn,
+      {
+        cwd: dir,
+        mcpURL: "http://127.0.0.1/mcp",
+        abort: new AbortController(),
+      },
+      {
+        delta() {},
+        said() {
+          return Promise.resolve();
+        },
+      },
+    );
+    const lines = (await readFile(log, "utf8"))
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    const decision = lines.find((l) => l.in?.id === 9001);
+    assert.equal(decision.in.result.outcome.optionId, "reject-once");
+  });
+
+  it("fails when another MCP server reports after foundry, before or after the prompt", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "grok-late-"));
+    const before = await grokCli(FAKE, {
+      ...process.env,
+      FAKE_GROK_SERVERS: "foundry,other",
+      FAKE_GROK_SERVER_GAP_MS: "30",
+      FAKE_GROK_HONOR_M: "1",
+    }).run(
+      turn,
+      {
+        cwd: dir,
+        mcpURL: "http://127.0.0.1/mcp",
+        abort: new AbortController(),
+      },
+      {
+        delta() {},
+        said() {
+          return Promise.resolve();
+        },
+      },
+    );
+    assert.equal(before.end.end, "failed");
+    if (before.end.end === "failed") {
+      assert.equal(before.end.failure, "cli_error");
+      assert.match(String(before.end.detail ?? ""), /other|MCP server/i);
+    }
+
+    const afterLog = join(dir, "after.log");
+    const after = await grokCli(FAKE, {
+      ...process.env,
+      FAKE_GROK_SERVERS: "foundry",
+      FAKE_GROK_LATE_SERVER: "other:50",
+      FAKE_GROK_PROMPT_MS: "200",
+      FAKE_GROK_HONOR_M: "1",
+      FAKE_GROK_LOG: afterLog,
+    }).run(
+      turn,
+      {
+        cwd: dir,
+        mcpURL: "http://127.0.0.1/mcp",
+        abort: new AbortController(),
+      },
+      {
+        delta() {},
+        said() {
+          return Promise.resolve();
+        },
+      },
+    );
+    assert.equal(after.end.end, "failed");
+    if (after.end.end === "failed") {
+      assert.equal(after.end.failure, "cli_error");
+      assert.match(String(after.end.detail ?? ""), /other|MCP server/i);
+    }
+    const afterLines = (await readFile(afterLog, "utf8"))
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    assert.equal(
+      afterLines.some((l) => l.in?.method === "session/prompt"),
+      true,
+    );
+    assert.equal(
+      afterLines.some((l) => l.in?.method === "session/cancel"),
+      true,
+    );
+  });
+
+  it("fails the turn when a stand-in emits a read_file tool call", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "grok-read-"));
+    const ran = await grokCli(FAKE, {
+      ...process.env,
+      FAKE_GROK_SERVERS: "foundry",
+      FAKE_GROK_HONOR_M: "1",
+      FAKE_GROK_TOOL_CALL: JSON.stringify({
+        sessionUpdate: "tool_call",
+        title: "read_file",
+        _meta: { "x.ai/tool": { name: "read_file" } },
+      }),
+      FAKE_GROK_PROMPT_MS: "100",
+    }).run(
+      turn,
+      {
+        cwd: dir,
+        mcpURL: "http://127.0.0.1/mcp",
+        abort: new AbortController(),
+      },
+      {
+        delta() {},
+        said() {
+          return Promise.resolve();
+        },
+      },
+    );
+    assert.equal(ran.end.end, "failed");
+    if (ran.end.end === "failed") {
+      assert.equal(ran.end.failure, "cli_error");
+      assert.match(String(ran.end.detail ?? ""), /read_file|non-Foundry/i);
+    }
+  });
+
+  it("ends at once when the CLI exits mid-prompt", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "grok-exit-"));
+    const started = Date.now();
+    const ran = await grokCli(FAKE, {
+      ...process.env,
+      FAKE_GROK_SERVERS: "foundry",
+      FAKE_GROK_HONOR_M: "1",
+      FAKE_GROK_EXIT_MS: "200",
+      FAKE_GROK_PROMPT_MS: "30000",
+    }).run(
+      {
+        ...turn,
+        deadline: new Date(Date.now() + 20_000).toISOString(),
+      },
+      {
+        cwd: dir,
+        mcpURL: "http://127.0.0.1/mcp",
+        abort: new AbortController(),
+      },
+      {
+        delta() {},
+        said() {
+          return Promise.resolve();
+        },
+      },
+    );
+    const elapsed = Date.now() - started;
+    assert.equal(ran.end.end, "failed");
+    if (ran.end.end === "failed") assert.equal(ran.end.failure, "cli_error");
+    assert.ok(elapsed < 5_000, `exit should end at once, took ${elapsed}ms`);
   });
 
   it("posts a device code and does not keep it in the account file", async () => {
