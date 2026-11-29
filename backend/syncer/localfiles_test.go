@@ -349,3 +349,52 @@ func TestLocalFilesPartialBatch(t *testing.T) {
 		t.Fatalf("converged %#v", seen)
 	}
 }
+
+// Test 20 through the sync engine: a held document whose file becomes
+// invalid UTF-8 is removed, and later syncs still succeed.
+func TestLocalFilesNotUTF8Removed(t *testing.T) {
+	base := t.TempDir()
+	notes := filepath.Join(base, "notes")
+	writeAt(t, filepath.Join(notes, "keep.md"), "keep\n", time.Time{})
+	bad := filepath.Join(notes, "later.md")
+	writeAt(t, bad, "fine\n", time.Time{})
+	f, _ := newLocalFixture(t, base, connector.LocalFilesSettings{Feeds: []connector.LocalFilesFeed{{Name: "notes", Buckets: 1}}})
+	f.run(t, "sync-1")
+	badID, _ := heldText(t, f, "notes_text", "later.md")
+	if _, text := heldText(t, f, "notes_text", "keep.md"); !strings.HasSuffix(text, "keep\n") || badID == "" {
+		t.Fatal("first sync")
+	}
+	if err := os.WriteFile(bad, []byte{0x48, 0x65, 0x6c, 0x6c, 0xf6}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.run(t, "sync-2")
+	live := f.held(t, "notes_text")
+	if live[badID] != "" || len(live) != 1 {
+		t.Fatalf("held %#v", live)
+	}
+	if _, text := heldText(t, f, "notes_text", "keep.md"); !strings.HasSuffix(text, "keep\n") {
+		t.Fatalf("keep = %q", text)
+	}
+	if rowStill(t, f, "later.md") {
+		t.Fatal("invalid file still has a row")
+	}
+	f.run(t, "sync-3")
+	if live = f.held(t, "notes_text"); live[badID] != "" || len(live) != 1 {
+		t.Fatalf("later sync held %#v", live)
+	}
+}
+
+func rowStill(t *testing.T, f fixture, rel string) bool {
+	t.Helper()
+	key := f.store.tables["files"].S3Key
+	for _, line := range lines(t, f.snapshots.objects[key]) {
+		var row map[string]any
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatal(err)
+		}
+		if row["relative_path"] == rel {
+			return true
+		}
+	}
+	return false
+}

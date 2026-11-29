@@ -368,9 +368,10 @@ func NewCatalog(endpoints Endpoints, guard Guard, s3 S3Options, pushed EventsOpt
 		&postgresKind{guard: guard},
 		&mysqlKind{guard: guard},
 		files,
-		// Zero options: the sources folder is /sources and a stream holds
-		// at most config.MaxDocumentsPerStream files. WithLocalFiles sets
-		// the deployment's folder, excluded subfolders and cap.
+		// Zero options: the sources folder is /sources, a stream holds at
+		// most config.MaxDocumentsPerStream files, and a file's text keeps
+		// at most 1 MiB. WithLocalFiles sets the deployment's folder,
+		// excluded subfolders, cap and text limit.
 		&localFilesKind{},
 		&eventsKind{pushed},
 	}}
@@ -408,13 +409,15 @@ func (c *Catalog) WithSlackFeed(opts SlackFeedOptions) *Catalog {
 
 // LocalFilesOptions is what a deployment sets for the local_files kind.
 // The API never carries them: a feed is a name under SourcesBase, Exclude
-// lists subfolders of a feed that another feed owns, and MaxPerStream is
-// foundry.documents.max_per_stream. The zero value reads /sources and
-// caps a stream at 1,000 files.
+// lists subfolders of a feed that another feed owns, MaxPerStream is
+// foundry.documents.max_per_stream and MaxBytes is
+// foundry.documents.max_bytes. The zero value reads /sources, caps a
+// stream at 1,000 files and keeps at most 1 MiB of a file's text.
 type LocalFilesOptions struct {
 	SourcesBase  string
 	Exclude      map[string][]string
 	MaxPerStream int
+	MaxBytes     int64
 }
 
 // WithLocalFiles is the catalog with its local_files kind wired to opts.

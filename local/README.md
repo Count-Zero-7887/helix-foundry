@@ -199,6 +199,13 @@ Or set `COMPOSE_FILE=compose.yaml:compose.sources.yaml` in `local/.env`: that wo
 
 **Nested folders.** A host folder inside another mounted host folder shows up twice in the container. The deployment's settings for the local-files connector decide which feed owns it.
 
+**Deployment settings.** The sources base and a feed's excluded subfolders are set on the `foundry` service, not on a connector. In the operator's `local/compose.sources.yaml`, under `foundry`'s `environment`:
+
+- `HELIX_FOUNDRY__SOURCES__BASE` is the sources folder inside the container. The mounts above use `/sources`.
+- `HELIX_FOUNDRY__SOURCES__EXCLUDE__<FEED>` is a comma-separated list of subfolders that feed must not read, relative to the feed's own folder. `<FEED>` is the feed's name. A feed named `notes` that must leave `child` and `archive` to other feeds sets `HELIX_FOUNDRY__SOURCES__EXCLUDE__NOTES` to `child,archive`.
+
+The example file has that block commented out. Uncomment it in the operator's copy and edit the names.
+
 **Who can see them.** Any workspace on the install can use any mounted folder. A local install has one owner and no sign-in. Mount folders only on an install meant for the people allowed to see them.
 
 **A missing host folder fails the start on purpose.** The override uses the long bind form with `create_host_path: false`, so Docker does not create an empty folder when the path is missing. An empty mount would look like every file was deleted to a sync. `docker compose config` does not check this; it shows only at start.

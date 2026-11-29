@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/helixdb/helix-foundry/backend/pkg/log"
 )
@@ -837,5 +838,216 @@ func TestLocalFilesPrepare(t *testing.T) {
 	}
 	if _, err := k.Prepare(Source{Settings: json.RawMessage(`{"feeds":[{"name":"calls","buckets":8}]}`)}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Test 20. A file that is not UTF-8 is left out. The valid files before and
+// after it are imported, and its name is not logged. An only entry that is
+// not UTF-8 fails the sync with the feed, the id and the reason.
+func TestLocalFilesNotUTF8(t *testing.T) {
+	base := t.TempDir()
+	notes := filepath.Join(base, "notes")
+	badName := "midge-latin1.md"
+	writeFileAt(t, filepath.Join(notes, "a-keep.md"), "alpha\n", time.Time{})
+	if err := os.WriteFile(filepath.Join(notes, badName), []byte{0x48, 0x65, 0x6c, 0x6c, 0xf6}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeFileAt(t, filepath.Join(notes, "z-keep.md"), "zeta\n", time.Time{})
+	k := filesKind(base, 1000, nil)
+	var buf bytes.Buffer
+	ctx := log.Into(context.Background(), slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	docs := &localDocs{}
+	sink := &rowSink{}
+	_, err := k.SyncPass(ctx, Source{Settings: localJSON(t, notesSettings())}, []Table{{Name: "files"}}, map[string]RowWriter{"files": sink}, docs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := rowsByPath(sink.rows)
+	if len(sink.rows) != 2 || got["a-keep.md"] == nil || got["z-keep.md"] == nil || got[badName] != nil || docs.wants != 2 || len(docs.puts) != 2 {
+		t.Fatalf("rows %#v wants %d puts %d", sink.rows, docs.wants, len(docs.puts))
+	}
+	if strings.Contains(buf.String(), badName) || !strings.Contains(buf.String(), "feed=notes") || !strings.Contains(buf.String(), "left_out=1") {
+		t.Fatalf("log = %s", buf.String())
+	}
+
+	buf.Reset()
+	only := LocalFilesSettings{Feeds: []LocalFilesFeed{{Name: "notes", Buckets: 1}}, Only: []LocalFilesOnly{{Feed: "notes", Path: badName}}}
+	fresh := &localDocs{}
+	sink = &rowSink{}
+	_, err = k.SyncPass(ctx, Source{Settings: localJSON(t, only)}, []Table{{Name: "files"}}, map[string]RowWriter{"files": sink}, fresh)
+	id := localFileID("notes", "unknown", badName)
+	if err == nil || !strings.Contains(err.Error(), "notes") || !strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), "not UTF-8") {
+		t.Fatalf("err = %v", err)
+	}
+	if strings.Contains(err.Error(), badName) || strings.Contains(buf.String(), badName) || len(sink.rows) != 0 || fresh.wants != 0 || len(fresh.puts) != 0 {
+		t.Fatalf("err %v log %s rows %d wants %d puts %d", err, buf.String(), len(sink.rows), fresh.wants, len(fresh.puts))
+	}
+}
+
+// Test 21. An only entry that names a derived file while include_derived is
+// false fails before any write, with or without an empty-feed marker.
+func TestLocalFilesOnlyDerived(t *testing.T) {
+	base := t.TempDir()
+	notes := filepath.Join(base, "notes")
+	writeFileAt(t, filepath.Join(notes, "made.md"), "made\n", time.Time{})
+	writeFileAt(t, filepath.Join(notes, "plain.md"), "plain\n", time.Time{})
+	writeFileAt(t, filepath.Join(notes, ".foundry-source"), "marker\n", time.Time{})
+	k := filesKind(base, 1000, nil)
+	settings := LocalFilesSettings{
+		Feeds: []LocalFilesFeed{{Name: "notes", Buckets: 1, Roles: []LocalFilesRole{{Role: "notes", Match: "made.md", Derived: true}}}},
+		Only:  []LocalFilesOnly{{Feed: "notes", Path: "made.md"}},
+	}
+	for _, allow := range []bool{false, true} {
+		settings.AllowEmpty = allow
+		docs := &localDocs{}
+		rows, err := syncFilesResult(k, settings, docs)
+		if err == nil || len(rows) != 0 || docs.wants != 0 || len(docs.puts) != 0 {
+			t.Fatalf("allow %v err %v rows %d wants %d puts %d", allow, err, len(rows), docs.wants, len(docs.puts))
+		}
+	}
+}
+
+// Test 22. A link whose target is missing is left out. A link that resolves
+// outside the feed still fails, and an only entry that names the missing
+// target fails before any write.
+func TestLocalFilesDanglingSymlink(t *testing.T) {
+	t.Run("missing target", func(t *testing.T) {
+		base := t.TempDir()
+		notes := filepath.Join(base, "notes")
+		writeFileAt(t, filepath.Join(notes, "ok.md"), "ok\n", time.Time{})
+		if err := os.Symlink("missing-target.md", filepath.Join(notes, "gone.md")); err != nil {
+			t.Fatal(err)
+		}
+		docs := &localDocs{}
+		rows := syncFiles(t, filesKind(base, 1000, nil), notesSettings(), docs)
+		if len(rows) != 1 || rows[0]["relative_path"] != "ok.md" || docs.wants != 1 || len(docs.puts) != 1 {
+			t.Fatalf("rows %#v wants %d puts %d", rows, docs.wants, len(docs.puts))
+		}
+	})
+	t.Run("only missing target", func(t *testing.T) {
+		base := t.TempDir()
+		notes := filepath.Join(base, "notes")
+		writeFileAt(t, filepath.Join(notes, "ok.md"), "ok\n", time.Time{})
+		writeFileAt(t, filepath.Join(notes, ".foundry-source"), "marker\n", time.Time{})
+		if err := os.Symlink("missing-target.md", filepath.Join(notes, "gone.md")); err != nil {
+			t.Fatal(err)
+		}
+		settings := notesSettings()
+		settings.AllowEmpty = true
+		settings.Only = []LocalFilesOnly{{Feed: "notes", Path: "gone.md"}}
+		docs := &localDocs{}
+		rows, err := syncFilesResult(filesKind(base, 1000, nil), settings, docs)
+		if err == nil || len(rows) != 0 || docs.wants != 0 || len(docs.puts) != 0 {
+			t.Fatalf("err %v rows %d wants %d puts %d", err, len(rows), docs.wants, len(docs.puts))
+		}
+	})
+	t.Run("resolves outside", func(t *testing.T) {
+		base := t.TempDir()
+		outside := t.TempDir()
+		writeFileAt(t, filepath.Join(outside, "secret.md"), "nope\n", time.Time{})
+		writeFileAt(t, filepath.Join(base, "notes", "ok.md"), "ok\n", time.Time{})
+		if err := os.Symlink(filepath.Join(outside, "secret.md"), filepath.Join(base, "notes", "leak.md")); err != nil {
+			t.Fatal(err)
+		}
+		docs := &localDocs{}
+		rows, err := syncFilesResult(filesKind(base, 1000, nil), notesSettings(), docs)
+		if err == nil || !strings.Contains(err.Error(), "outside") || len(rows) != 0 || docs.wants != 0 || len(docs.puts) != 0 {
+			t.Fatalf("err %v rows %d wants %d puts %d", err, len(rows), docs.wants, len(docs.puts))
+		}
+	})
+}
+
+// Test 23. Dot names are left out at any depth and not descended into. The
+// marker at the feed root still lets an empty feed pass, and is not imported.
+func TestLocalFilesDotNames(t *testing.T) {
+	base := t.TempDir()
+	notes := filepath.Join(base, "notes")
+	writeFileAt(t, filepath.Join(notes, "visible.md"), "visible\n", time.Time{})
+	writeFileAt(t, filepath.Join(notes, ".trash", "gone.md"), "trash\n", time.Time{})
+	writeFileAt(t, filepath.Join(notes, ".hidden.md"), "hidden\n", time.Time{})
+	writeFileAt(t, filepath.Join(notes, ".git", "objects", "pack.md"), "pack\n", time.Time{})
+	writeFileAt(t, filepath.Join(notes, ".foundry-source"), "marker\n", time.Time{})
+	k := filesKind(base, 1000, nil)
+	docs := &localDocs{}
+	rows := syncFiles(t, k, notesSettings(), docs)
+	if len(rows) != 1 || rows[0]["relative_path"] != "visible.md" || len(docs.puts) != 1 {
+		t.Fatalf("rows %#v puts %d", rows, len(docs.puts))
+	}
+	if err := os.Remove(filepath.Join(notes, "visible.md")); err != nil {
+		t.Fatal(err)
+	}
+	settings := notesSettings()
+	settings.AllowEmpty = true
+	docs = &localDocs{}
+	rows = syncFiles(t, k, settings, docs)
+	if len(rows) != 0 || docs.wants != 0 || len(docs.puts) != 0 {
+		t.Fatalf("empty rows %#v wants %d", rows, docs.wants)
+	}
+}
+
+// Test 24. A file longer than the text limit keeps at most that many bytes,
+// cut back to a complete character. The row records the whole file.
+func TestLocalFilesLargeFile(t *testing.T) {
+	base := t.TempDir()
+	if filesKind(base, 1000, nil).maxBytes() != 1<<20 {
+		t.Fatalf("default max bytes %d", filesKind(base, 1000, nil).maxBytes())
+	}
+	const limit = 4
+	body := append([]byte("ab"), 0xE2, 0x82, 0xAC)
+	body = append(body, bytes.Repeat([]byte("x"), 40<<10)...)
+	if utf8.RuneStart(body[limit]) {
+		t.Fatal("fixture does not cut inside a character")
+	}
+	path := filepath.Join(base, "notes", "long.md")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	k := filesKind(base, 1000, nil)
+	k.opts.MaxBytes = limit
+	docs := &localDocs{}
+	rows := syncFiles(t, k, notesSettings(), docs)
+	if len(rows) != 1 || len(docs.puts) != 1 {
+		t.Fatalf("rows %d puts %d", len(rows), len(docs.puts))
+	}
+	sum := sha256.Sum256(body)
+	if rows[0]["bytes"] != float64(len(body)) || rows[0]["content_sha256"] != hex.EncodeToString(sum[:]) {
+		t.Fatalf("row %#v", rows[0])
+	}
+	kept := []byte("ab")
+	want := localFileText("notes", "long.md", "unknown", fileInstant(t, path), kept)
+	if !bytes.Equal(docs.puts[0].doc.Text, want) || int64(len(kept)) > limit || !utf8.Valid(docs.puts[0].doc.Text) {
+		t.Fatalf("text %q", docs.puts[0].doc.Text)
+	}
+	edited := append([]byte(nil), body...)
+	edited[len(edited)-1] = 'y'
+	at := fileInstant(t, path)
+	if err := os.WriteFile(path, edited, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, at, at); err != nil {
+		t.Fatal(err)
+	}
+	rows = syncFiles(t, k, notesSettings(), docs)
+	newSum := sha256.Sum256(edited)
+	if len(docs.puts) != 1 || rows[0]["content_sha256"] != hex.EncodeToString(newSum[:]) || rows[0]["bytes"] != float64(len(edited)) {
+		t.Fatalf("puts %d row %#v", len(docs.puts), rows[0])
+	}
+	if !bytes.HasSuffix(docs.puts[0].doc.Text, kept) {
+		t.Fatalf("edited text %q", docs.puts[0].doc.Text)
+	}
+}
+
+// Test 25. bytes is an integer and derived is a boolean, the names other kinds use.
+func TestLocalFilesColumnTypes(t *testing.T) {
+	spec := localFilesTableSpec()
+	got := map[string]string{}
+	for _, col := range spec.Columns {
+		got[col.Name] = col.Type
+	}
+	if got["bytes"] != "integer" || got["derived"] != "boolean" {
+		t.Fatalf("types %#v", got)
 	}
 }

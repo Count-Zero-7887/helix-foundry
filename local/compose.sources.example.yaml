@@ -8,6 +8,14 @@
 # made up; replace them with folders on this machine.
 services:
   foundry:
+    # Deployment settings for the local-files connector, under foundry's
+    # environment. Uncomment in the operator's compose.sources.yaml and edit
+    # the names. BASE is the sources folder inside the container.
+    # EXCLUDE__<FEED> is a comma-separated list of subfolders, relative to
+    # that feed, that another feed owns. <FEED> is the feed's name.
+    # environment:
+    #   HELIX_FOUNDRY__SOURCES__BASE: /sources
+    #   HELIX_FOUNDRY__SOURCES__EXCLUDE__NOTES: child,archive
     volumes:
       - type: bind
         source: /path/to/notes

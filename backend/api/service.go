@@ -135,7 +135,7 @@ func New(d Deps) (*Service, error) {
 		endpoints.GitHubAppInstall = cfg.Foundry.Connectors.GitHubAppInstallURL
 		connectorCatalog = connector.NewCatalog(endpoints,
 			connector.Guard{AllowPrivate: cfg.Foundry.Connectors.AllowPrivateHosts}, connector.NewS3Options(cfg, d.AWS), connector.EventsOptions{}).
-			WithLocalFiles(connector.LocalFilesOptions{SourcesBase: cfg.Foundry.Sources.Base, Exclude: cfg.Foundry.Sources.Exclude, MaxPerStream: cfg.Foundry.Documents.MaxPerStream})
+			WithLocalFiles(connector.LocalFilesOptions{SourcesBase: cfg.Foundry.Sources.Base, Exclude: cfg.Foundry.Sources.Exclude, MaxPerStream: cfg.Foundry.Documents.MaxPerStream, MaxBytes: cfg.Foundry.Documents.MaxBytes})
 	}
 	catalog, err := foundryplan.NewCatalog(cfg.Billing.Plans, connector.KindNames())
 	if err != nil {

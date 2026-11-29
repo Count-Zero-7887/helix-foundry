@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/helixdb/helix-foundry/backend/pkg/log"
 )
@@ -31,7 +32,11 @@ const (
 	// localFilesCapDefault is config.MaxDocumentsPerStream. A stream with
 	// more eligible files than the deployment's cap fails before it writes.
 	localFilesCapDefault = 1000
-	localFilesTable      = "files"
+	// localFilesMaxBytesDefault is foundry.documents.max_bytes when a
+	// catalog is built without one. Stored text keeps at most this many
+	// bytes of a file; the row's size and digest still cover the whole file.
+	localFilesMaxBytesDefault int64 = 1 << 20
+	localFilesTable                 = "files"
 	// localFilesMarker proves an empty feed folder is the source and not an
 	// unmounted folder. It is read and never imported.
 	localFilesMarker       = ".foundry-source"
@@ -65,6 +70,13 @@ func (k *localFilesKind) cap() int {
 		return localFilesCapDefault
 	}
 	return k.opts.MaxPerStream
+}
+
+func (k *localFilesKind) maxBytes() int64 {
+	if k.opts.MaxBytes < 1 {
+		return localFilesMaxBytesDefault
+	}
+	return k.opts.MaxBytes
 }
 
 // LocalFilesSettings are a local_files connector's settings. There is no
@@ -103,6 +115,7 @@ var (
 	localStreamPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,10}$`)
 	errLocalChanged    = errors.New("changed while it was read")
 	errLocalOutside    = errors.New("outside the feed folder")
+	errLocalUTF8       = errors.New("not UTF-8")
 )
 
 // LocalFilesEdit reports whether next may replace a stored local_files
@@ -190,8 +203,12 @@ func (k *localFilesKind) SyncPass(ctx context.Context, src Source, tables []Tabl
 		if err := ctx.Err(); err != nil {
 			return tables, err
 		}
-		if err := k.publishFile(ctx, file, w, docs); err != nil {
+		leftOut, err := k.publishFile(ctx, file, w, docs)
+		if err != nil {
 			return tables, err
+		}
+		if leftOut {
+			skipped[file.feed]++
 		}
 	}
 	for _, feed := range settings.Feeds {
@@ -211,10 +228,10 @@ func localFilesTableSpec() Table {
 			{Name: "feed", Type: "string"},
 			{Name: "role", Type: "string"},
 			{Name: "relative_path", Type: "string"},
-			{Name: "bytes", Type: "int64"},
+			{Name: "bytes", Type: "integer"},
 			{Name: "modified_at", Type: "string"},
 			{Name: "content_sha256", Type: "string"},
-			{Name: "derived", Type: "bool"},
+			{Name: "derived", Type: "boolean"},
 		},
 	}
 }
@@ -443,8 +460,9 @@ type localCandidate struct {
 
 type localPlanned struct {
 	localCandidate
-	id     string
-	target string
+	id       string
+	target   string
+	required bool // named by only: invalid UTF-8 fails the sync instead of being left out
 }
 
 func (k *localFilesKind) plan(settings LocalFilesSettings) ([]localPlanned, map[string]int, error) {
@@ -483,13 +501,6 @@ func (k *localFilesKind) collect(settings LocalFilesSettings, sync bool) ([]loca
 			})
 			byPath[file.rel] = true
 		}
-		if sync && len(settings.Only) > 0 {
-			for _, item := range settings.Only {
-				if item.Feed == feed.Name && !byPath[item.Path] {
-					return nil, nil, refused(nil, "an only file in feed %s was not found", feed.Name)
-				}
-			}
-		}
 		only := map[string]bool{}
 		if len(settings.Only) > 0 {
 			for _, item := range settings.Only {
@@ -508,6 +519,26 @@ func (k *localFilesKind) collect(settings LocalFilesSettings, sync bool) ([]loca
 			}
 			eligible = append(eligible, file)
 		}
+		// An only entry has to be a file this feed would import. Missing,
+		// left out, or derived while include_derived is false fails here,
+		// before any row is written, even when an empty feed would be allowed.
+		if sync && len(settings.Only) > 0 {
+			eligiblePath := map[string]bool{}
+			for _, file := range eligible {
+				eligiblePath[file.rel] = true
+			}
+			for _, item := range settings.Only {
+				if item.Feed != feed.Name {
+					continue
+				}
+				if !byPath[item.Path] {
+					return nil, nil, refused(nil, "an only file in feed %s was not found", feed.Name)
+				}
+				if !eligiblePath[item.Path] {
+					return nil, nil, refused(nil, "an only file in feed %s is not eligible", feed.Name)
+				}
+			}
+		}
 		if sync && len(eligible) == 0 {
 			if !settings.AllowEmpty {
 				return nil, nil, refused(nil, "feed %s has no files", feed.Name)
@@ -517,7 +548,7 @@ func (k *localFilesKind) collect(settings LocalFilesSettings, sync bool) ([]loca
 			}
 		}
 		for _, file := range eligible {
-			item := localPlanned{localCandidate: file, id: localFileID(file.feed, file.role, file.rel)}
+			item := localPlanned{localCandidate: file, id: localFileID(file.feed, file.role, file.rel), required: only[file.rel]}
 			item.target = localTargetStream(item)
 			counts[item.target]++
 			planned = append(planned, item)
@@ -679,9 +710,20 @@ func walkFeed(feed, lexicalRoot, resolvedRoot string, exclude []string) ([]walke
 			if rel != "" {
 				nextRel = rel + "/" + name
 			}
+			// Names that start with a dot are left out at any depth, and a
+			// dot folder is not listed. The feed-root marker is the exception:
+			// it is read and never imported.
+			if strings.HasPrefix(name, ".") && !(rel == "" && name == localFilesMarker) {
+				skipped++
+				continue
+			}
 			target, err := filepath.EvalSymlinks(nextLexical)
 			if err != nil {
-				return refused(nil, "feed %s has a file outside its folder", feed)
+				// The entry is there but its target is not, the usual case
+				// for a link to a path that does not exist in this container.
+				// A link that does resolve to somewhere outside still fails below.
+				skipped++
+				continue
 			}
 			target = filepath.Clean(target)
 			if underAny(target, exclude) {
@@ -694,6 +736,13 @@ func walkFeed(feed, lexicalRoot, resolvedRoot string, exclude []string) ([]walke
 			if err != nil {
 				return refused(nil, "feed %s has a file outside its folder", feed)
 			}
+			if rel == "" && name == localFilesMarker {
+				if _, err := os.ReadFile(nextLexical); err == nil {
+					marker = true
+				}
+				skipped++
+				continue
+			}
 			if info.IsDir() {
 				if err := walk(nextLexical, nextRel); err != nil {
 					return err
@@ -701,13 +750,6 @@ func walkFeed(feed, lexicalRoot, resolvedRoot string, exclude []string) ([]walke
 				continue
 			}
 			if !info.Mode().IsRegular() {
-				skipped++
-				continue
-			}
-			if rel == "" && name == localFilesMarker {
-				if _, err := os.ReadFile(nextLexical); err == nil {
-					marker = true
-				}
 				skipped++
 				continue
 			}
@@ -755,44 +797,52 @@ func underAny(candidate string, roots []string) bool {
 	return false
 }
 
-func (k *localFilesKind) publishFile(ctx context.Context, file localPlanned, w RowWriter, docs DocumentWriter) error {
+// publishFile writes one file's row and offers its document. leftOut is a
+// file whose kept text is not UTF-8: it gets no row and no document, and the
+// caller counts it. An only entry (file.required) fails the sync instead.
+func (k *localFilesKind) publishFile(ctx context.Context, file localPlanned, w RowWriter, docs DocumentWriter) (leftOut bool, err error) {
 	base, err := k.resolveBase()
 	if err != nil {
-		return err
+		return false, err
 	}
 	_, resolvedFeed, err := resolveFeed(base, file.feed)
 	if err != nil {
-		return err
+		return false, err
 	}
 	roots, err := k.excludeRoots(file.feed, filepath.Join(base, file.feed))
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := confirmLocal(file.lexical, file.feed, resolvedFeed, roots); err != nil {
-		return k.readFailure(ctx, file, err)
+		return false, k.readFailure(ctx, file, err)
 	}
-	data, at, err := readLocalStable(file.lexical)
+	body, size, sum, at, err := readLocalStable(file.lexical, k.maxBytes())
 	if err != nil {
-		return k.readFailure(ctx, file, err)
+		return false, k.readFailure(ctx, file, err)
 	}
 	if err := confirmLocal(file.lexical, file.feed, resolvedFeed, roots); err != nil {
-		return k.readFailure(ctx, file, err)
+		return false, k.readFailure(ctx, file, err)
 	}
-	sum := sha256.Sum256(data)
+	if !utf8.Valid(body) {
+		if file.required {
+			return false, k.readFailure(ctx, file, errLocalUTF8)
+		}
+		return true, nil
+	}
 	title := path.Base(file.rel)
 	version := localFileVersion(sum, at, file.role, title)
-	text := localFileText(file.feed, file.rel, file.role, at, data)
+	text := localFileText(file.feed, file.rel, file.role, at, body)
 	if err := w.Write(map[string]any{
 		"id": file.id, "feed": file.feed, "role": file.role, "relative_path": file.rel,
-		"bytes": int64(len(data)), "modified_at": localInstant(at),
+		"bytes": size, "modified_at": localInstant(at),
 		"content_sha256": hex.EncodeToString(sum[:]), "derived": file.derived,
 	}); err != nil {
-		return err
+		return false, err
 	}
 	if !docs.Want(file.target, file.id, version) {
-		return nil
+		return false, nil
 	}
-	return docs.Put(ctx, file.target, Document{
+	return false, docs.Put(ctx, file.target, Document{
 		ExternalID: file.id, Version: version, At: at, Title: title, Text: text,
 	})
 }
@@ -813,6 +863,8 @@ func localReadReason(err error) string {
 		return "changed while it was read"
 	case errors.Is(err, errLocalOutside):
 		return "outside the feed folder"
+	case errors.Is(err, errLocalUTF8):
+		return "not UTF-8"
 	default:
 		return "unreadable"
 	}
@@ -836,31 +888,93 @@ func confirmLocal(lexical, feed, feedResolved string, exclude []string) error {
 	return nil
 }
 
-func readLocalStable(path string) ([]byte, time.Time, error) {
+// readLocalStable reads path until its size and modification time agree
+// across the read. It hashes the whole file as a stream and keeps at most
+// maxBytes of the body. When the file is longer, the kept part is cut back
+// to the last complete character. The returned size is the file's full size.
+func readLocalStable(path string, maxBytes int64) (body []byte, size int64, sum [32]byte, at time.Time, err error) {
 	var last error
 	for attempt := 0; attempt < localFilesReadAttempts; attempt++ {
 		before, err := os.Stat(path)
 		if err != nil {
-			return nil, time.Time{}, err
+			return nil, 0, [32]byte{}, time.Time{}, err
 		}
-		data, err := os.ReadFile(path)
+		body, size, sum, err = readLocalCapped(path, maxBytes)
 		if err != nil {
-			return nil, time.Time{}, err
+			return nil, 0, [32]byte{}, time.Time{}, err
 		}
 		after, err := os.Stat(path)
 		if err != nil {
-			return nil, time.Time{}, err
+			return nil, 0, [32]byte{}, time.Time{}, err
 		}
-		at := after.ModTime().UTC().Truncate(time.Microsecond)
-		if before.Size() == after.Size() && int64(len(data)) == after.Size() && before.ModTime().UTC().Truncate(time.Microsecond).Equal(at) {
-			return data, at, nil
+		at = after.ModTime().UTC().Truncate(time.Microsecond)
+		if before.Size() == after.Size() && size == after.Size() && before.ModTime().UTC().Truncate(time.Microsecond).Equal(at) {
+			return body, size, sum, at, nil
 		}
 		last = errLocalChanged
 	}
 	if last == nil {
 		last = errLocalChanged
 	}
-	return nil, time.Time{}, last
+	return nil, 0, [32]byte{}, time.Time{}, last
+}
+
+// readLocalCapped hashes every byte of path and returns at most maxBytes of
+// its body. A file longer than that is cut back so the kept bytes end on a
+// character boundary.
+func readLocalCapped(path string, maxBytes int64) (kept []byte, size int64, sum [32]byte, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, 0, [32]byte{}, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	buf := make([]byte, 32<<10)
+	var next byte
+	more := false
+	for {
+		n, rerr := f.Read(buf)
+		if n > 0 {
+			if _, werr := h.Write(buf[:n]); werr != nil {
+				return nil, 0, [32]byte{}, werr
+			}
+			size += int64(n)
+			if !more {
+				room := maxBytes - int64(len(kept))
+				if int64(n) <= room {
+					kept = append(kept, buf[:n]...)
+				} else {
+					take := int(room)
+					if take > 0 {
+						kept = append(kept, buf[:take]...)
+					}
+					next = buf[take]
+					more = true
+				}
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return nil, 0, [32]byte{}, rerr
+		}
+	}
+	if more {
+		kept = trimPartialRune(kept, next)
+	}
+	copy(sum[:], h.Sum(nil))
+	return kept, size, sum, nil
+}
+
+// trimPartialRune drops the incomplete character at the end of kept when
+// next, the first byte not kept, continues it.
+func trimPartialRune(kept []byte, next byte) []byte {
+	for len(kept) > 0 && !utf8.RuneStart(next) {
+		next = kept[len(kept)-1]
+		kept = kept[:len(kept)-1]
+	}
+	return kept
 }
 
 func localFileID(feed, role, rel string) string {
