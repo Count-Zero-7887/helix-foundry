@@ -292,6 +292,18 @@ func (s *Service) UpdateConnector(ctx context.Context, req *foundryv1.UpdateConn
 		if kept && moved {
 			return nil, status.Error(codes.InvalidArgument, "these settings connect to a different server; enter the credential again")
 		}
+		// A local files connector's feed list, roles, streams, buckets,
+		// only list and include_derived are part of each document's id.
+		// Only allow_empty may change; anything else needs a new connector.
+		if kind.Name() == "local_files" {
+			prepared, err := kind.Prepare(src)
+			if err != nil {
+				return nil, connectorError(ctx, err)
+			}
+			if err := connector.LocalFilesEdit(current.Config, prepared); err != nil {
+				return nil, connectorError(ctx, err)
+			}
+		}
 		settings, d, err := s.testSource(ctx, req.GetWorkspaceId(), kind, src)
 		if err != nil {
 			return nil, err
@@ -654,6 +666,25 @@ func sourceFromProto(catalog *connector.Catalog, cfg *foundryv1.ConnectorConfig)
 			secret = strings.TrimSpace(auth.Keys.GetSecretAccessKey())
 		}
 		name, settings = "s3", s3
+	case *foundryv1.ConnectorConfig_LocalFiles:
+		c := k.LocalFiles
+		if c == nil {
+			c = &foundryv1.LocalFilesConnectorConfig{}
+		}
+		lf := connector.LocalFilesSettings{IncludeDerived: c.GetIncludeDerived(), AllowEmpty: c.GetAllowEmpty()}
+		for _, f := range c.GetFeeds() {
+			feed := connector.LocalFilesFeed{Name: f.GetName(), Buckets: int(f.GetBuckets())}
+			for _, r := range f.GetRoles() {
+				feed.Roles = append(feed.Roles, connector.LocalFilesRole{
+					Role: r.GetRole(), Match: r.GetMatch(), Stream: r.GetStream(), Derived: r.GetDerived(),
+				})
+			}
+			lf.Feeds = append(lf.Feeds, feed)
+		}
+		for _, o := range c.GetOnly() {
+			lf.Only = append(lf.Only, connector.LocalFilesOnly{Feed: o.GetFeed(), Path: o.GetPath()})
+		}
+		name, settings, secretless = "local_files", lf, true
 	case *foundryv1.ConnectorConfig_Events:
 		// Each field only when the request carries it: an update that leaves one out keeps it.
 		e := k.Events
@@ -771,6 +802,23 @@ func configToProto(kind string, settings json.RawMessage) (*foundryv1.ConnectorC
 			return &foundryv1.ConnectorConfig{Kind: &foundryv1.ConnectorConfig_Postgres{Postgres: db}}, nil
 		}
 		return &foundryv1.ConnectorConfig{Kind: &foundryv1.ConnectorConfig_Mysql{Mysql: db}}, nil
+	case "local_files":
+		var lf connector.LocalFilesSettings
+		if err := json.Unmarshal(settings, &lf); err != nil {
+			return nil, err
+		}
+		out := &foundryv1.LocalFilesConnectorConfig{IncludeDerived: lf.IncludeDerived, AllowEmpty: lf.AllowEmpty}
+		for _, f := range lf.Feeds {
+			feed := &foundryv1.LocalFilesFeed{Name: f.Name, Buckets: int32(f.Buckets)}
+			for _, r := range f.Roles {
+				feed.Roles = append(feed.Roles, &foundryv1.LocalFilesRole{Role: r.Role, Match: r.Match, Stream: r.Stream, Derived: r.Derived})
+			}
+			out.Feeds = append(out.Feeds, feed)
+		}
+		for _, o := range lf.Only {
+			out.Only = append(out.Only, &foundryv1.LocalFilesOnly{Feed: o.Feed, Path: o.Path})
+		}
+		return &foundryv1.ConnectorConfig{Kind: &foundryv1.ConnectorConfig_LocalFiles{LocalFiles: out}}, nil
 	case "s3":
 		var s connector.S3Settings
 		if err := json.Unmarshal(settings, &s); err != nil {

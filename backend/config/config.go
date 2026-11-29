@@ -18,6 +18,8 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -91,7 +93,11 @@ func (l *LiveAIDefault) Store(d DetectedAIDefault) { l.v.Store(&d) }
 // reminders people ask for on its landing page, the Assistant, and the
 // Slack app that brings it to Slack.
 type Foundry struct {
-	Connectors  ConnectorsConfig  `koanf:"connectors"`
+	Connectors ConnectorsConfig `koanf:"connectors"`
+	// Sources is the folder tree a local_files connector reads. The API
+	// names a feed; only this deployment chooses the folder and which of
+	// its subfolders another feed owns. An empty base means /sources.
+	Sources     SourcesConfig     `koanf:"sources"`
 	Sync        SyncConfig        `koanf:"sync"`
 	Ontology    OntologyConfig    `koanf:"ontology"`
 	AI          AIConfig          `koanf:"ai"`
@@ -1919,6 +1925,37 @@ func (c ConnectorsConfig) validate() error {
 	return nil
 }
 
+// SourcesConfig is where local_files connectors read. Base empty means
+// /sources. Exclude lists, per feed name, subfolders relative to that
+// feed's folder that another feed owns; the broad feed never reads them.
+type SourcesConfig struct {
+	Base    string              `koanf:"base"`
+	Exclude map[string][]string `koanf:"exclude"`
+}
+
+var sourcesFeedName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,19}$`)
+
+func (s SourcesConfig) validate() error {
+	if s.Base != "" && !filepath.IsAbs(s.Base) {
+		return fmt.Errorf("foundry.sources.base must be an absolute path")
+	}
+	for feed, subs := range s.Exclude {
+		if !sourcesFeedName.MatchString(feed) {
+			return fmt.Errorf("foundry.sources.exclude %q is not a feed name", feed)
+		}
+		for _, sub := range subs {
+			if sub == "" || strings.Contains(sub, `\`) || path.IsAbs(sub) || filepath.IsAbs(sub) {
+				return fmt.Errorf("foundry.sources.exclude %s must be a relative subfolder", feed)
+			}
+			cleaned := path.Clean(filepath.ToSlash(sub))
+			if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+				return fmt.Errorf("foundry.sources.exclude %s must stay inside the feed", feed)
+			}
+		}
+	}
+	return nil
+}
+
 // Billing is Helix Foundry's plan catalog and checkout return
 // page. A plan with no Autumn plan is not sold; with none sold Foundry billing
 // is off.
@@ -1961,8 +1998,9 @@ var CaptureMethods = []string{"full", "cursor", "events", "log"}
 
 // DefaultPlans is Free, Pro and Max, none of them sold.
 func DefaultPlans() []PlanConfig {
-	// Free has the SaaS kinds and event sources, whose rows Helix holds.
-	free := []string{"stripe", "workos", "posthog", "github", "linear", "calcom", "granola", "slack", "notion", "google", "databuddy", "attio", "events"}
+	// Free has the SaaS kinds, local files and event sources. Local files
+	// read folders the deployment mounts; the kind adds no per-workspace permission.
+	free := []string{"stripe", "workos", "posthog", "github", "linear", "calcom", "granola", "slack", "notion", "google", "databuddy", "attio", "local_files", "events"}
 	every := append(slices.Clone(free), "postgres", "mysql", "s3")
 	return []PlanConfig{
 		{Code: "free", DisplayName: "Free", Kinds: free, Sync: SyncRulesConfig{
@@ -2150,7 +2188,7 @@ func (c *Config) Validate(roles Roles) error {
 	}
 	f := c.Foundry
 	for _, check := range []func() error{c.Billing.validate, f.Documents.validate, f.Connectors.validate, f.Sync.validateLimits, f.Events.Validate,
-		f.Reminders.Validate} {
+		f.Reminders.Validate, f.Sources.validate} {
 		if err := check(); err != nil {
 			return err
 		}

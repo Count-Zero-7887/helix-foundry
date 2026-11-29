@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -1187,4 +1189,138 @@ func TestAttioConnectorConfig(t *testing.T) {
 	if _, err := kind.Prepare(connector.Source{Secret: "short", Settings: src.Settings}); err == nil {
 		t.Fatal("Prepare took a token that is not 64 characters")
 	}
+}
+
+// A local files connector round-trips with no credential. After creation only
+// allow_empty can change; a refused edit leaves the next full read alone.
+func TestLocalFilesConnectorAPI(t *testing.T) {
+	base := t.TempDir()
+	for _, feed := range []string{"notes", "calls"} {
+		if err := os.MkdirAll(filepath.Join(base, feed), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(base, "notes", "hello.md"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "notes", "transcript.md"), []byte("said\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "calls", "call.md"), []byte("call\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, store, _ := connectorService(t, "http://unused", freePlan)
+	s.deps.ConnectorCatalog = s.deps.ConnectorCatalog.WithLocalFiles(connector.LocalFilesOptions{SourcesBase: base, MaxPerStream: 1000})
+	ctx := context.Background()
+	created, err := s.CreateConnector(ctx, &foundryv1.CreateConnectorRequest{WorkspaceId: "ws-1", Name: "Notes", Config: localFilesConfig(false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.GetConnector().GetId()
+	if created.GetConnector().GetKind() != "local_files" || created.GetConnector().GetSecretHint() != "" {
+		t.Fatalf("created = %+v", created.GetConnector())
+	}
+	got, err := s.GetConnector(ctx, &foundryv1.GetConnectorRequest{WorkspaceId: "ws-1", Id: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !proto.Equal(got.GetConnector().GetConfig(), localFilesConfig(false)) {
+		t.Fatalf("config = %v", got.GetConnector().GetConfig())
+	}
+	updated, err := s.UpdateConnector(ctx, &foundryv1.UpdateConnectorRequest{WorkspaceId: "ws-1", Id: id, Config: localFilesConfig(true)})
+	if err != nil || !updated.GetConnector().GetConfig().GetLocalFiles().GetAllowEmpty() {
+		t.Fatalf("allow_empty update = %v %v", updated, err)
+	}
+	kind, err := s.deps.ConnectorCatalog.Kind("local_files")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeRows, beforeStreams := localFilesRead(t, kind, store.rows[id].Config)
+	renamed := localFilesConfig(true)
+	renamed.GetLocalFiles().Feeds[0].Name = "calls"
+	role := localFilesConfig(true)
+	role.GetLocalFiles().Feeds[0].Roles[0].Match = "other.md"
+	stream := localFilesConfig(true)
+	stream.GetLocalFiles().Feeds[0].Roles[0].Stream = "other"
+	buckets := localFilesConfig(true)
+	buckets.GetLocalFiles().Feeds[0].Buckets = 2
+	only := localFilesConfig(true)
+	only.GetLocalFiles().Only = []*foundryv1.LocalFilesOnly{{Feed: "notes", Path: "hello.md"}}
+	derived := localFilesConfig(true)
+	derived.GetLocalFiles().IncludeDerived = true
+	for _, cfg := range []*foundryv1.ConnectorConfig{renamed, role, stream, buckets, only, derived} {
+		_, err := s.UpdateConnector(ctx, &foundryv1.UpdateConnectorRequest{WorkspaceId: "ws-1", Id: id, Config: cfg})
+		if status.Code(err) != codes.InvalidArgument || !strings.Contains(status.Convert(err).Message(), "allow_empty") {
+			t.Fatalf("update %v err %v", cfg.GetLocalFiles(), err)
+		}
+	}
+	if !proto.Equal(configOf(t, s, id), localFilesConfig(true)) {
+		t.Fatalf("config changed to %v", configOf(t, s, id))
+	}
+	afterRows, afterStreams := localFilesRead(t, kind, store.rows[id].Config)
+	if beforeRows != afterRows || beforeStreams != afterStreams {
+		t.Fatalf("rows %s -> %s\nstreams %s -> %s", beforeRows, afterRows, beforeStreams, afterStreams)
+	}
+}
+
+func localFilesConfig(allow bool) *foundryv1.ConnectorConfig {
+	return &foundryv1.ConnectorConfig{Kind: &foundryv1.ConnectorConfig_LocalFiles{LocalFiles: &foundryv1.LocalFilesConnectorConfig{
+		AllowEmpty: allow,
+		Feeds: []*foundryv1.LocalFilesFeed{{
+			Name: "notes", Buckets: 1,
+			Roles: []*foundryv1.LocalFilesRole{{Role: "transcript", Match: "transcript.md", Stream: "transcripts"}},
+		}},
+	}}}
+}
+
+func configOf(t *testing.T, s *Service, id string) *foundryv1.ConnectorConfig {
+	t.Helper()
+	got, err := s.GetConnector(context.Background(), &foundryv1.GetConnectorRequest{WorkspaceId: "ws-1", Id: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got.GetConnector().GetConfig()
+}
+
+type apiFileRows struct{ lines []string }
+
+func (a *apiFileRows) Write(row map[string]any) error {
+	raw, err := json.Marshal(row)
+	if err != nil {
+		return err
+	}
+	a.lines = append(a.lines, string(raw))
+	return nil
+}
+
+func (a *apiFileRows) WriteJSON(row []byte) error {
+	a.lines = append(a.lines, string(row))
+	return nil
+}
+
+type apiFileDocs struct{}
+
+func (apiFileDocs) Want(string, string, string) bool                      { return false }
+func (apiFileDocs) Put(context.Context, string, connector.Document) error { return nil }
+func (apiFileDocs) Drop(string, string) error                             { return nil }
+func (apiFileDocs) Held(string, string) (string, bool)                    { return "", false }
+func (apiFileDocs) Paused(string) bool                                    { return false }
+
+func localFilesRead(t *testing.T, kind connector.Kind, raw json.RawMessage) (string, string) {
+	t.Helper()
+	pass, ok := kind.(connector.PassKind)
+	if !ok {
+		t.Fatal("local files is not a pass")
+	}
+	var names []string
+	for _, stream := range kind.(connector.DocumentKind).Streams(connector.Source{Settings: raw}) {
+		names = append(names, stream.Name)
+	}
+	sink := &apiFileRows{}
+	if _, err := pass.SyncPass(context.Background(), connector.Source{Settings: raw}, []connector.Table{{Name: "files"}}, map[string]connector.RowWriter{"files": sink}, apiFileDocs{}); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(sink.lines)
+	slices.Sort(names)
+	return strings.Join(sink.lines, "\n"), strings.Join(names, ",")
 }

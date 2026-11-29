@@ -47,7 +47,7 @@ billing:
       plans:
         - code: local
           display_name: Local
-          kinds: [stripe, workos, posthog, github, linear, calcom, granola, slack, notion, google, databuddy, attio, events, postgres, mysql, s3]
+          kinds: [stripe, workos, posthog, github, linear, calcom, granola, slack, notion, google, databuddy, attio, local_files, events, postgres, mysql, s3]
           sync: { every: 15m, shortest: 15m, capture: [full, cursor, events, log], reconcile_every: 24h, refresh_every: 15m }
 
 backend:
@@ -78,6 +78,10 @@ foundry:
     current_key_id: "local"
     # Connectors reach databases on this machine and its network.
     allow_private_hosts: true
+  # local_files reads <base>/<feed>. exclude names subfolders of a feed,
+  # relative to that feed, that another feed owns and this one must not read.
+  sources:
+    base: /sources
   sync:
     http: { listen: "127.0.0.1:8097" }
     data_bucket: "foundry-data"
