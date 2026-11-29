@@ -1,6 +1,6 @@
 # C5. A form for the local-files connector in the site
 
-**Status:** ready to start. **Size:** medium. **Targets:** `release-0.1`. **Order:** runs alongside C4. It touches the site, the mock and their tests only, so it shares no file with C4. C3 (PDFs) adds one field to this form; see "If C3 has merged". **Brief revised twice** on 2026-11-29 after review, before any work started; see "What changed in this brief" at the end.
+**Status:** ready to start. **Size:** medium. **Targets:** `release-0.1`. **Order:** runs alongside C4. It touches the site, the mock and their tests only, so it shares no file with C4. C3 (PDFs) adds one field to this form; see "If C3 has merged". **Status now:** fix round after the first implementation review. **Brief revised three times** on 2026-11-29; see "What changed in this brief" at the end.
 
 ## Why
 
@@ -171,8 +171,10 @@ If C3 has not merged when you finish, leave all of this out and say so. C3 then 
 - the usage and analytics lists in step 7, under that step's rule
 - `tests/unit/local-files.test.ts` (new), `tests/unit/data-model.test.ts`, `tests/unit/data-mock.test.ts`, and any existing unit test that counts or lists the kinds
 - `tests/e2e/local/local-files.spec.ts` (new), and `tests/e2e/data.spec.ts` for one hosted check
+- `tests/unit/connector-documents-mock.test.ts`, the mock's own test
+- `backend/integration/apps/answer.html`, only as `pnpm mcp-apps` rewrites it. This file is generated. It embeds the kit that `SourceLogo.tsx` belongs to, and `tests/unit/mcp-apps.test.ts` compares it with a fresh build
 
-Nothing under `backend/`, `contract/`, `agent-host/` or `local/`. If you need another file, stop and say so in the pull request.
+Nothing else under `backend/`, and nothing under `contract/`, `agent-host/` or `local/`. If you need another file, stop and say so in the pull request.
 
 ## Tests
 
@@ -195,9 +197,11 @@ Unit tests with Vitest, on made-up names. Each must fail without your change.
 
 **In the browser.** The local Playwright project runs against the mock and needs no Docker. Add `tests/e2e/local/local-files.spec.ts`, since a spec anywhere else runs as a hosted site: reach the form from the add-data picker and again from a link that names the kind; add a connector, see its warning line after Test, save it, open it, and see that only "Allow an empty folder" can be changed; change it, save, and see the other settings unchanged. In `tests/e2e/data.spec.ts`, which runs hosted, add one check that the kind is not offered and its link does not open the form. Run both with `pnpm e2e`. If they cannot run here, say so and say why.
 
+The browser specs are part of the work, not an extra: run them before you hand off and report what they did. The site shows each warning line with a capital first letter and a full stop at the end, so a line the backend sends as `feed notes: 3 candidate files, ...` is on the page as `Feed notes: 3 candidate files, ....`. Several buttons and labels share words (`Connect`, `Name`), so pick each one by its role and its exact name.
+
 ## Rules
 
-- No backend change and no contract change. The site adapts to the backend as it is.
+- No backend code change and no contract change. The site adapts to the backend as it is. The one generated file named above is the only file under `backend/` that may change.
 - No new dependency.
 - Do not run Docker. Do not call any outside service.
 - This repository is public. No secret, real name, host name, address, private file path or text from anyone's data, anywhere: code, tests, mock data, comments, commits, this pull request.
@@ -250,3 +254,9 @@ Second revision, 2026-11-29:
 
 - It refused any `only` path that holds `..`. The backend cleans a path first, so `sub/../note.md` is accepted as `note.md`. The form now cleans and refuses exactly as the backend does.
 - A `derived` rule's named stream was counted in the name-clash check even with tool-made files left out. The backend makes no such stream then, so the form and the mock do not either.
+
+Third revision, 2026-11-29, after the first implementation review:
+
+- The brief allowed nothing under `backend/`. The logo file it asks to change is bundled into a generated file there, `backend/integration/apps/answer.html`, and a unit test fails until that file is rebuilt. The builder stopped and said so, which was right. The file may now change, only as `pnpm mcp-apps` rewrites it.
+- It said to run the browser specs if they could run. They can, against the mock. It now says to run them, and notes how the page shows a warning line.
+- `tests/unit/connector-documents-mock.test.ts` was missing from the list of files.
