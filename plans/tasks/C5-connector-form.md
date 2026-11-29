@@ -1,6 +1,6 @@
 # C5. A form for the local-files connector in the site
 
-**Status:** ready to start. **Size:** medium. **Targets:** `release-0.1`. **Order:** runs alongside C4. It touches the site, the mock and their tests only, so it shares no file with C4. C3 (PDFs) adds one field to this form; see "If C3 has merged". **Brief revised** on 2026-11-29 after review, before any work started; see "What changed in this brief" at the end.
+**Status:** ready to start. **Size:** medium. **Targets:** `release-0.1`. **Order:** runs alongside C4. It touches the site, the mock and their tests only, so it shares no file with C4. C3 (PDFs) adds one field to this form; see "If C3 has merged". **Brief revised twice** on 2026-11-29 after review, before any work started; see "What changed in this brief" at the end.
 
 ## Why
 
@@ -45,8 +45,8 @@ The rules the backend enforces, which the form mirrors so a person sees a proble
 - a role's `role` fits `^[a-z][a-z0-9_]{0,19}$`. Its `match` is not blank. It is a pattern in Go's `path.Match` syntax. The form checks only that it is not blank; the backend refuses a malformed one, and the form shows that message
 - a role's `stream` is optional and fits `^[a-z][a-z0-9_]{0,10}$`. It may not be `text`, `derived`, `pdf`, or `text_` followed by a number
 - within one feed, one `stream` name may not be used by both a `derived` rule and a rule that is not `derived`. Two feeds may each use the same `stream` name
-- every final stream name is unique across the whole connector. The final names are `<feed>_<stream>` for a rule with a stream; `<feed>_text` for one bucket, or `<feed>_text_1` to `<feed>_text_<n>` for more; and `<feed>_derived` when a `derived` rule names no stream and tool-made files are included. Example of a clash: a feed named `notes_calls`, and the stream `calls_text` on a feed named `notes`, both give `notes_calls_text`
-- a non-empty `only` list must name exactly the connector's feeds: none missing, none extra. A `path` is relative, with no leading slash and no `..`
+- every final stream name is unique across the whole connector. The final names are `<feed>_<stream>` for a rule with a stream; `<feed>_text` for one bucket, or `<feed>_text_1` to `<feed>_text_<n>` for more; and `<feed>_derived` when a `derived` rule names no stream and tool-made files are included. A stream that holds tool-made files exists only when they are included: with `includeDerived` off, a `derived` rule's stream, named or not, is not a stream at all, so it cannot clash with anything. Example of a clash: a feed named `notes_calls`, and the stream `calls_text` on a feed named `notes`, both give `notes_calls_text`
+- a non-empty `only` list must name exactly the connector's feeds: none missing, none extra. A `path` is relative, and the backend cleans it before it stores it: `sub/../note.md` becomes `note.md`. A path is refused when it is blank, starts with a slash, holds a backslash, cleans to `.` (as `sub/..` does), or resolves above the feed's folder (`../note.md`, `sub/../../note.md`). The form cleans a path the same way, sends the cleaned one, and refuses the same ones
 - there is no credential
 - **after creation only `allowEmpty` may change.** The backend refuses any other edit with a message that names `allow_empty`
 
@@ -135,7 +135,7 @@ The Test button works as for any kind. Its result already lists the discovered t
 
 - the kinds list includes `local_files`
 - a test returns one table, `files`, with its eight columns, and one warning line in the shape C4 sends: `feed notes: 3 candidate files, 1 left out (1 other_type)`
-- create stores the connector with no credential, and a first sync gives it rows and one document set per final stream name, built by the rule in "What the backend takes": a feed with two buckets gives `<feed>_text_1` and `<feed>_text_2`; two rules that share a stream give one `<feed>_<stream>` set; a `derived` rule with no stream gives `<feed>_derived` only when `includeDerived` is on
+- create stores the connector with no credential, and a first sync gives it rows and one document set per final stream name, built by the rule in "What the backend takes": a feed with two buckets gives `<feed>_text_1` and `<feed>_text_2`; two rules that share a stream give one `<feed>_<stream>` set; a `derived` rule gives its set, `<feed>_<stream>` or `<feed>_derived`, only when `includeDerived` is on
 - a `match` of `[` is refused with the backend's message, `feed <feed> role <role> match "[" is not a path.Match pattern`, so the form's handling of a backend refusal can be seen
 - an update that changes anything but `allowEmpty` is refused with the backend's own message: `only allow_empty can change after a local files connector is created; create a new connector to change feeds, roles, streams, buckets, only or include_derived`
 - a feed name the mock treats as having no folder, so the refusal path can be seen: use `missing`, refused with `feed missing has no folder`
@@ -158,7 +158,7 @@ If C3 has merged when you start, or merges before you finish: merge `release-0.1
 - one line in the guide
 - tests: a connector created with `pdfBuckets` 2 has both PDF sets, and an edit that changes only `allowEmpty` sends `pdfBuckets` back unchanged
 
-If C3 has not merged when you finish, leave all of this out and say so. C3 then builds it. Test 8 below already makes sure this form does not drop the field in the meantime.
+If C3 has not merged when you finish, leave all of this out and say so. C3 then builds it. The edit test below already makes sure this form does not drop the field in the meantime.
 
 ## Files you may change
 
@@ -183,14 +183,15 @@ Unit tests with Vitest, on made-up names. Each must fail without your change.
 3. Form to config: names trimmed, a blank `buckets` becomes 1, a fully blank rule is dropped, a blank `stream` is left out, both switches carried.
 4. Config to form to config is the same config, for a config with two feeds, two rules, one stream and an `only` list.
 5. The `only` text: three lines with one blank line between give three entries; a path with slashes keeps them; a line with no slash is a problem.
-6. Problems, one case each: a feed name with a capital, a duplicate feed name, `buckets` of 0 and of 9, a bad role name, a blank `match`, a bad stream name, each reserved stream name (`text`, `derived`, `pdf`, `text_2`), one stream used by a `derived` and a plain rule in one feed, two final stream names that clash across feeds (a feed `notes_calls`, and the stream `calls_text` on a feed `notes`), an `only` entry for a feed the form does not have, an `only` list that leaves out one of the form's feeds, a path with `..`, a path with a leading slash.
-7. Not problems: the same `stream` name on two different feeds; a `match` of `[`, which only the backend can judge.
-8. An edit: with a stored config and a form where the feed name, a rule and `allowEmpty` all differ, the config sent equals the stored config except for `allowEmpty`. A stored config with a field this form does not know, `pdfBuckets: 2` on a feed, still has it in the config sent.
-9. `sourceSummary`: one feed, two feeds, three feeds.
-10. No credential: `hasCredential` and the form's "can test" and "can save" rules never ask this kind for one, on create or on edit.
-11. The name for a person is `Local files`, wherever the site names a kind.
-12. The mock: the kinds list holds `local_files`; a test returns the `files` table and the warning line; create then read gives the same config; the refused update returns the message above and leaves the stored config as it was; the feed `missing` and the `match` of `[` are refused with their messages. For a fixture with two feeds, one with two buckets, one with two rules sharing a stream and a `derived` rule with no stream: the document sets are exactly the final stream names, with `includeDerived` off and with it on.
-13. Offered only when both conditions hold: with `LOCAL` false the add-data choices do not hold this kind; with `LOCAL` true and the kind missing from the backend's kinds, or listed as unavailable, they do not hold it either. In each of those cases a link that names the kind does not open the form.
+6. Problems, one case each: a feed name with a capital, a duplicate feed name, `buckets` of 0 and of 9, a bad role name, a blank `match`, a bad stream name, each reserved stream name (`text`, `derived`, `pdf`, `text_2`), one stream used by a `derived` and a plain rule in one feed, two final stream names that clash across feeds (a feed `notes_calls`, and the stream `calls_text` on a feed `notes`), an `only` entry for a feed the form does not have, an `only` list that leaves out one of the form's feeds, and each refused path: blank, a leading slash, a backslash, `sub/..`, `../note.md`, `sub/../../note.md`.
+7. Not problems: the same `stream` name on two different feeds; a `match` of `[`, which only the backend can judge; the path `sub/../note.md`, which is sent as `note.md`.
+8. A clash that depends on the switch: a feed `a` with a `derived` rule whose stream is `b_text`, and a feed named `a_b`. Both would give `a_b_text`. With `includeDerived` off there is no problem. With it on, it is a clash.
+9. An edit: with a stored config and a form where the feed name, a rule and `allowEmpty` all differ, the config sent equals the stored config except for `allowEmpty`. A stored config with a field this form does not know, `pdfBuckets: 2` on a feed, still has it in the config sent.
+10. `sourceSummary`: one feed, two feeds, three feeds.
+11. No credential: `hasCredential` and the form's "can test" and "can save" rules never ask this kind for one, on create or on edit.
+12. The name for a person is `Local files`, wherever the site names a kind.
+13. The mock: the kinds list holds `local_files`; a test returns the `files` table and the warning line; create then read gives the same config; the refused update returns the message above and leaves the stored config as it was; the feed `missing` and the `match` of `[` are refused with their messages. For a fixture with two feeds, one with two buckets, one with two rules sharing a stream and a `derived` rule with no stream: the document sets are exactly the final stream names, with `includeDerived` off and with it on. Add a `derived` rule that names a stream to that fixture: its set appears only with `includeDerived` on.
+14. Offered only when both conditions hold: with `LOCAL` false the add-data choices do not hold this kind; with `LOCAL` true and the kind missing from the backend's kinds, or listed as unavailable, they do not hold it either. In each of those cases a link that names the kind does not open the form.
 
 **In the browser.** The local Playwright project runs against the mock and needs no Docker. Add `tests/e2e/local/local-files.spec.ts`, since a spec anywhere else runs as a hosted site: reach the form from the add-data picker and again from a link that names the kind; add a connector, see its warning line after Test, save it, open it, and see that only "Allow an empty folder" can be changed; change it, save, and see the other settings unchanged. In `tests/e2e/data.spec.ts`, which runs hosted, add one check that the kind is not offered and its link does not open the form. Run both with `pnpm e2e`. If they cannot run here, say so and say why.
 
@@ -244,3 +245,8 @@ Revised on 2026-11-29 after review, before any work started:
 - The mock's warning line and its document sets now match what the backend really sends.
 - The kind is guarded on a direct link too, and by both conditions: a local install, and the backend listing the kind as available.
 - Nothing said who adds the PDF field if C3 lands first. Whichever merges second does.
+
+Second revision, 2026-11-29:
+
+- It refused any `only` path that holds `..`. The backend cleans a path first, so `sub/../note.md` is accepted as `note.md`. The form now cleans and refuses exactly as the backend does.
+- A `derived` rule's named stream was counted in the name-clash check even with tool-made files left out. The backend makes no such stream then, so the form and the mock do not either.
