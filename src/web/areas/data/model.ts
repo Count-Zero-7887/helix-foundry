@@ -17,6 +17,7 @@ import type {
   GoogleWorkspaceConnectorConfig,
   GranolaConnectorConfig,
   ListFoundryEventBatchesResponse,
+  LocalFilesConnectorConfig,
   PostHogConnectorConfig,
   S3ConnectorConfig,
   S3ConnectorSetup,
@@ -28,6 +29,12 @@ import type {
 import type { Status } from "../../kit";
 import { formatNumber, formatRelative, plural } from "../../kit/util";
 import { isRecord } from "../../../shared/json";
+import {
+  emptyLocalFilesForm,
+  formToLocalFilesConfig,
+  localFilesConfigToForm,
+  type LocalFilesFormFields,
+} from "./local-files";
 
 // The Data area's logic, kept apart from its components so it is tested on
 // its own: connector kinds, the Data page's tree of them and of the
@@ -53,11 +60,13 @@ export const KINDS: readonly ConnectorKindName[] = [
   "postgres",
   "mysql",
   "s3",
+  "local_files",
   "events",
 ];
 /**
  * A kind connected through a credential form (connection-form.tsx): every
- * kind but events, an API source, which has no credential.
+ * kind but events, an API source, which has no credential. local_files has
+ * no credential either, but still uses that form.
  */
 export type CredentialKind = ConnectionForm["kind"];
 export const isKnownKind = (kind: string): kind is ConnectorKindName =>
@@ -882,7 +891,8 @@ export type ConnectionForm =
       secretAccessKey: string;
       // Blank for AWS; an S3-compatible store's HTTPS origin otherwise.
       endpoint: string;
-    };
+    }
+  | ({ kind: "local_files" } & LocalFilesFormFields);
 
 export function emptyForm(kind: CredentialKind): ConnectionForm {
   switch (kind) {
@@ -944,14 +954,27 @@ export function emptyForm(kind: CredentialKind): ConnectionForm {
         secretAccessKey: "",
         endpoint: "",
       };
+    case "local_files":
+      return { kind, ...emptyLocalFilesForm() };
   }
+}
+
+/**
+ * The JSON key a kind's settings take under ConnectorConfig. local_files is
+ * the oneof's json name localFiles; every other kind matches its kind string.
+ */
+export function configKey(kind: ConnectorKindName): string {
+  return kind === "local_files" ? "localFiles" : kind;
 }
 
 /** The kind a config sets, or undefined for an empty or unknown config. */
 export function configKind(
   config?: ConnectorConfig | null,
 ): ConnectorKindName | undefined {
-  return config ? KINDS.find((k) => k in config) : undefined;
+  if (!config) return undefined;
+  return KINDS.find((k) =>
+    k === "local_files" ? "localFiles" in config : k in config,
+  );
 }
 function databaseOf(
   config: ConnectorConfig,
@@ -1050,6 +1073,11 @@ export function formFromConfig(
         accessKeyId: keys?.accessKeyId || "",
         endpoint: keys?.endpoint || "",
       };
+    }
+    case "local_files": {
+      const lf = (config as { localFiles: LocalFilesConnectorConfig })
+        .localFiles;
+      return { kind: "local_files", ...localFilesConfigToForm(lf) };
     }
     default:
       return form;
@@ -1206,6 +1234,8 @@ export function toConfig(
       };
       return { s3 };
     }
+    case "local_files":
+      return { localFiles: formToLocalFilesConfig(form) };
   }
 }
 
@@ -1285,6 +1315,9 @@ export function hasCredential(form: ConnectionForm) {
       return form.credential === "app" || !!form.botToken.trim();
     case "google":
       return !!form.serviceAccountKey.trim();
+    case "local_files":
+      // No credential: never asked for one on create or edit.
+      return true;
     default:
       return !!form.apiKey.trim();
   }
@@ -1338,6 +1371,10 @@ export function suggestedName(form: ConnectionForm) {
       return form.database.trim() || "PostgreSQL";
     case "mysql":
       return form.database.trim() || "MySQL";
+    case "local_files": {
+      const names = form.feeds.map((f) => f.name.trim()).filter(Boolean);
+      return names.length === 1 ? names[0]! : "Local files";
+    }
     case "s3": {
       const bucket = form.bucket.trim(),
         folder = form.prefix.trim().replace(/^\/+|\/+$/g, ""),
@@ -1399,6 +1436,13 @@ export function sourceSummary(c: Connector): string {
     return sites.length > 2
       ? `${sites.length} websites`
       : sites.join(", ") || "Every website";
+  }
+  if ("localFiles" in config) {
+    const names = (config.localFiles.feeds || [])
+      .map((f) => f.name || "")
+      .filter(Boolean);
+    if (names.length <= 2) return names.join(", ");
+    return `${names.length} feeds`;
   }
   return c.secretHint || "";
 }

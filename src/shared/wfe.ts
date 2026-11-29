@@ -551,6 +551,7 @@ export type ConnectorKindName =
   | "postgres"
   | "mysql"
   | "s3"
+  | "local_files"
   | "events";
 
 /** v1S3ConnectorSetup: what a customer's IAM role must trust. */
@@ -753,6 +754,36 @@ export type S3ConnectorConfig = {
   // Tables to sync; empty means every table.
   tables?: string[];
 } & ({ role: S3RoleAuth } | { keys: S3KeyAuth });
+/** v1LocalFilesRole: maps a file name to a role and, optionally, a stream. */
+export type LocalFilesRole = {
+  role?: string;
+  match?: string;
+  stream?: string;
+  derived?: boolean;
+};
+/** v1LocalFilesFeed: one folder under the deployment's sources base. */
+export type LocalFilesFeed = {
+  name?: string;
+  // 1 to 8; 0 means 1.
+  buckets?: number;
+  roles?: LocalFilesRole[];
+};
+/** v1LocalFilesOnly: one file a connector reads when only is set. */
+export type LocalFilesOnly = {
+  feed?: string;
+  path?: string;
+};
+/**
+ * v1LocalFilesConnectorConfig: Markdown and text files the deployment mounts
+ * under its sources folder. There is no credential. After creation only
+ * allowEmpty may change.
+ */
+export type LocalFilesConnectorConfig = {
+  feeds?: LocalFilesFeed[];
+  includeDerived?: boolean;
+  allowEmpty?: boolean;
+  only?: LocalFilesOnly[];
+};
 /** v1EventSourceField: one top-level field of an API source's pieces. */
 export type EventSourceField = {
   name: string;
@@ -813,6 +844,7 @@ export type ConnectorConfig =
   | { postgres: DatabaseConnectorConfig }
   | { mysql: DatabaseConnectorConfig }
   | { s3: S3ConnectorConfig }
+  | { localFiles: LocalFilesConnectorConfig }
   | { events: EventsConnectorConfig };
 
 /** v1ConnectorColumn. App connectors (Stripe, PostHog…) have names only. */

@@ -27,6 +27,12 @@ import {
   updateConnector,
 } from "./data-api";
 import {
+  localFilesEditConfig,
+  localFilesProblems,
+  type LocalFilesProblems,
+} from "./local-files";
+import { LocalFilesFields } from "./local-files-form";
+import {
   SLACK_APP_HISTORY_DAYS,
   emptyForm,
   formFromConfig,
@@ -189,7 +195,11 @@ export function ConnectionForm({
     // waits for another test, and the form says so.
     [retest, setRetest] = useState(false),
     // A kind that signs in: its credential's form instead.
-    [useKey, setUseKey] = useState(false);
+    [useKey, setUseKey] = useState(false),
+    // local_files client-side field problems, shown after a blocked test.
+    [localProblems, setLocalProblems] = useState<LocalFilesProblems | null>(
+      null,
+    );
   // One sign-in per form (its client token): a retry after a refusal finds
   // it again, until the name or a setting changes (renew).
   const start = useSignInStart(),
@@ -267,6 +277,7 @@ export function ConnectionForm({
     setDirty(true);
     setDiscovered(null);
     setChosen(new Set());
+    setLocalProblems(null);
     renew();
   };
   const update = (key: string, v: string) => change({ [key]: v });
@@ -310,17 +321,37 @@ export function ConnectionForm({
     overLimit = maxBytes > 0 && chosenBytes > maxBytes;
   const test = () =>
     run("test", async () => {
+      if (form.kind === "local_files") {
+        const probs = localFilesProblems(form);
+        if (
+          probs.only ||
+          probs.streams ||
+          probs.onlyLines.some(Boolean) ||
+          probs.feeds.some(
+            (f) =>
+              f.name ||
+              f.buckets ||
+              f.roles.some((r) => r.role || r.match || r.stream),
+          )
+        ) {
+          setLocalProblems(probs);
+          return;
+        }
+        setLocalProblems(null);
+      }
       setRetest(false);
       const at = edits.current;
       // A test of settings changed since reports nothing, pass or fail: its
       // tables and its error describe the old ones.
-      const result = await testConnector(id, toConfig(form, [])).catch(
-        (e: unknown) => {
-          if (edits.current !== at) return;
-          trackEvent("connector_test_failed", { kind: form.kind });
-          throw e;
-        },
-      );
+      const config =
+        form.kind === "local_files" && editing && stored
+          ? localFilesEditConfig(stored, form)
+          : toConfig(form, []);
+      const result = await testConnector(id, config).catch((e: unknown) => {
+        if (edits.current !== at) return;
+        trackEvent("connector_test_failed", { kind: form.kind });
+        throw e;
+      });
       if (!result || edits.current !== at) return;
       const found = result.discovery || { tables: [] };
       // Pin syncs to the PostHog project the test resolved, and keep the
@@ -353,9 +384,29 @@ export function ConnectionForm({
   const submit = () =>
     run("save", async () => {
       if (selection === "none") return;
+      if (form.kind === "local_files" && !editing) {
+        const probs = localFilesProblems(form);
+        if (
+          probs.only ||
+          probs.streams ||
+          probs.onlyLines.some(Boolean) ||
+          probs.feeds.some(
+            (f) =>
+              f.name ||
+              f.buckets ||
+              f.roles.some((r) => r.role || r.match || r.stream),
+          )
+        ) {
+          setLocalProblems(probs);
+          return;
+        }
+      }
       // A signed-in connector's settings go without a credential.
+      // local_files edits keep the stored config and only change allowEmpty.
       const config =
-        (account && signInConfig(form)) || toConfig(form, selection);
+        form.kind === "local_files" && editing && stored
+          ? localFilesEditConfig(stored, form)
+          : (account && signInConfig(form)) || toConfig(form, selection);
       if (connector) {
         const renamed = name.trim() !== connector.name,
           reconfigured = dirty || !!discovered;
@@ -896,6 +947,14 @@ export function ConnectionForm({
             setup={setup}
             editing={editing}
             storedKey={storedKey}
+            onChange={change}
+          />
+        )}
+        {form.kind === "local_files" && (
+          <LocalFilesFields
+            form={form}
+            editing={editing}
+            problems={localProblems}
             onChange={change}
           />
         )}

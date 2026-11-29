@@ -4,6 +4,7 @@ import {
   Contact,
   Database,
   FileUp,
+  Folder,
   Globe2,
   Workflow,
   type LucideIcon,
@@ -47,6 +48,7 @@ const labels: Record<string, string> = {
   attio: "Attio",
   stripe: "Stripe",
   s3: "Amazon S3",
+  local_files: "Local files",
   events: "API source",
   postgres: "PostgreSQL",
   mysql: "MySQL",
@@ -59,11 +61,12 @@ const labels: Record<string, string> = {
   pipeline: "Pipeline output",
 };
 // Kinds without a logo file draw these; Databuddy's and Attio's marks aren't
-// vendored.
+// vendored. local_files uses a plain folder glyph.
 const generic: Record<string, LucideIcon> = {
   events: Braces,
   databuddy: ChartLine,
   attio: Contact,
+  local_files: Folder,
   neo4j: Waypoints,
   upload: FileUp,
   rest: Globe2,

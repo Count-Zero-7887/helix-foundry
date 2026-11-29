@@ -827,3 +827,75 @@ describe("a connector's sets and documents", () => {
     ]);
   });
 });
+
+describe("a local_files sync's document sets", () => {
+  const fixture = (includeDerived: boolean, namedDerived = false) => ({
+    localFiles: {
+      feeds: [
+        { name: "notes", buckets: 2 },
+        {
+          name: "ideas",
+          buckets: 1,
+          roles: [
+            { role: "transcript", match: "transcript.md", stream: "calls" },
+            { role: "outline", match: "outline.md", stream: "calls" },
+            { role: "made", match: "made.md", derived: true },
+            ...(namedDerived
+              ? [
+                  {
+                    role: "tool",
+                    match: "tool.md",
+                    stream: "tooled",
+                    derived: true,
+                  },
+                ]
+              : []),
+          ],
+        },
+      ],
+      includeDerived,
+      allowEmpty: false,
+    },
+  });
+
+  async function localFiles(includeDerived: boolean, namedDerived = false) {
+    const created = await call("POST", `${WS}/connectors`, {
+      name: "Desk notes",
+      config: fixture(includeDerived, namedDerived),
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(200);
+    const id: string = created.body.connector.id;
+    await sync(id);
+    return id;
+  }
+
+  it("builds text and named streams when includeDerived is off", async () => {
+    await localFiles(false);
+    const names = (await sets())
+      .filter((s) => s.connector)
+      .map((s) => s.connector!.stream)
+      .sort();
+    expect(names).toEqual([
+      "ideas_calls",
+      "ideas_text",
+      "notes_text_1",
+      "notes_text_2",
+    ]);
+  });
+
+  it("adds derived and named-derived streams when includeDerived is on", async () => {
+    await localFiles(true, true);
+    const names = (await sets())
+      .filter((s) => s.connector)
+      .map((s) => s.connector!.stream)
+      .sort();
+    expect(names).toEqual([
+      "ideas_calls",
+      "ideas_derived",
+      "ideas_text",
+      "ideas_tooled",
+      "notes_text_1",
+      "notes_text_2",
+    ]);
+  });
+});

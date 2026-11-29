@@ -449,6 +449,30 @@ GRANT SELECT ON app.* TO 'foundry'@'%';`}</pre>
       </p>
     </>
   ),
+  local_files: () => (
+    <div id="local-files-guide">
+      <ol>
+        <li>
+          Folders are mounted read-only by whoever runs the install, each under
+          a name. That name is the feed’s name in this form. The folder itself
+          is never typed here.
+        </li>
+        <li>
+          Foundry takes <code>.md</code>, <code>.markdown</code> and{" "}
+          <code>.txt</code> files. It leaves out other types, names that start
+          with a dot, links with no target, and text that is not UTF-8.
+        </li>
+        <li>
+          After you create the connector, these settings cannot change, except
+          allowing an empty folder. A different feed list needs a new connector.
+        </li>
+        <li>
+          Any workspace on the install can read any mounted folder. Mount only
+          what the people on this install are allowed to see.
+        </li>
+      </ol>
+    </div>
+  ),
 };
 
 // What every sign-in guide ends with: who keeps the sign-in, what stops it,

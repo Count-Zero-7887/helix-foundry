@@ -47,6 +47,7 @@ import {
   documentStreams,
   hint,
   kinds,
+  localFilesEdit,
   prepare,
   s3Setup,
   slackAudiences,
@@ -625,6 +626,17 @@ function responseConfig(
   if ("granola" in settings)
     return {
       granola: { apiKey: "", transcripts: !!settings.granola.transcripts },
+    };
+  if ("localFiles" in settings)
+    return {
+      localFiles: {
+        feeds: settings.localFiles.feeds || [],
+        includeDerived: !!settings.localFiles.includeDerived,
+        allowEmpty: !!settings.localFiles.allowEmpty,
+        ...(settings.localFiles.only?.length
+          ? { only: settings.localFiles.only }
+          : {}),
+      },
     };
   if ("slack" in settings)
     return settings.slack.helixApp
@@ -1273,7 +1285,9 @@ export const dataRoutes: MockRoute[] = [
       if (body.config !== undefined && body.config !== null) {
         // A blank credential keeps the stored one.
         const config = structuredClone(body.config) as Record<string, any>;
-        const kind = Object.keys(config)[0];
+        // ConnectorConfig's JSON key is localFiles for kind local_files.
+        const kindKey = Object.keys(config)[0];
+        const kind = kindKey === "localFiles" ? "local_files" : kindKey;
         if (kind && kind !== c.kind)
           return fail(
             "INVALID_ARGUMENT",
@@ -1321,6 +1335,21 @@ export const dataRoutes: MockRoute[] = [
           source = updated.source;
           slackApp = updated.slackApp;
           discovery = updated.discovery;
+        } else if (c.kind === "local_files") {
+          const tested = testSource(c.workspaceId, config);
+          if ("status" in tested) return tested;
+          const was =
+            "localFiles" in c.source.settings
+              ? c.source.settings.localFiles
+              : {};
+          const next =
+            "localFiles" in tested.source.settings
+              ? tested.source.settings.localFiles
+              : {};
+          const refusedEdit = localFilesEdit(was, next);
+          if (refusedEdit) return sourceFailure(refusedEdit);
+          source = tested.source;
+          discovery = tested.discovery;
         } else if (c.account) {
           // Signed in: no key to change, the broker's token re-tests it,
           // and only the account's member widens what it reads.

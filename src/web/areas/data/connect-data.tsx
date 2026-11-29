@@ -10,6 +10,7 @@ import {
 import { useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Plus, X } from "lucide-react";
+import { LOCAL } from "../../../shared/deployment";
 import type { Connector, ConnectorKindName } from "../../../shared/wfe";
 import { Button, SourceLogo, connectorLabel, sourceMark } from "../../kit";
 import { paths } from "../../paths";
@@ -20,6 +21,7 @@ import { ConnectionForm } from "./connection-form";
 import { connectorKindsQuery, connectorsQuery, signInQuery } from "./data-api";
 import { EventSourceForm } from "./event-source-form";
 import { RequestConnectorForm } from "./request-connector";
+import { offersLocalFiles } from "./local-files";
 import { isEventSource, isKnownKind } from "./model";
 import { AgentSignIn, SignInReturn } from "./sign-in";
 
@@ -65,6 +67,11 @@ const databaseChoices: [ConnectorKindName, string, string][] = [
 ];
 const fileChoices: [ConnectorKindName, string, string][] = [
   ["s3", "Amazon S3", "Parquet, JSON and CSV files in a bucket."],
+  [
+    "local_files",
+    "Local files",
+    "Markdown and text files from folders on this machine",
+  ],
 ];
 // Set per stamp in next.config.ts: empty where API sources take pieces only
 // over the Helix MCP (prod, local mode).
@@ -283,9 +290,12 @@ export function ConnectData({
       (onConnected ? location.pathname + location.search : undefined);
   const kinds = useQuery(connectorKindsQuery(id)),
     connectors = useQuery(connectorsQuery(id));
-  const [kind, setKind] = useState<ConnectorKindName | null>(
-    initialKind && isKnownKind(initialKind) ? initialKind : null,
-  );
+  const [kind, setKind] = useState<ConnectorKindName | null>(() => {
+    if (!initialKind || !isKnownKind(initialKind)) return null;
+    // Hosted builds never open this kind from a link.
+    if (initialKind === "local_files" && !LOCAL) return null;
+    return initialKind;
+  });
   // A link's sign-in opens its own kind's form, whatever kind the link
   // named, and shows under no other.
   const boundRead = useQuery({
@@ -336,7 +346,12 @@ export function ConnectData({
   };
   const cards = (choices: typeof appChoices) =>
     choices
-      .filter(([value]) => offered.has(value))
+      .filter(([value]) => {
+        if (!offered.has(value)) return false;
+        if (value === "local_files")
+          return offersLocalFiles(LOCAL, offered.get(value));
+        return true;
+      })
       .map(([value, title, description]) => (
         <ConnectionCard
           key={value}
@@ -352,6 +367,12 @@ export function ConnectData({
         />
       ));
   const chosen = kind ? offered.get(kind) : undefined;
+  // A deep link to local_files on a hosted site, or when the kind is missing
+  // or unavailable, falls back to the picker.
+  const kindAllowed =
+    !!kind &&
+    !!chosen &&
+    (kind !== "local_files" || offersLocalFiles(LOCAL, chosen));
   return (
     <Modal
       title={
@@ -405,7 +426,7 @@ export function ConnectData({
           <p role="alert" className="error-box">
             {kinds.error.message}
           </p>
-        ) : !kind || !chosen ? (
+        ) : !kind || !chosen || !kindAllowed ? (
           <>
             <div
               className="connection-options choice-options"
