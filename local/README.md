@@ -181,6 +181,44 @@ After a few questions, the site asks once whether you'd like to star helixdb/hel
 
 Foundry connects from inside Docker: a database on this machine is `host.docker.internal`. Private addresses are allowed.
 
+## Source mounts (local files)
+
+Off by default. An optional Compose override mounts chosen host folders into the `foundry` service, read-only, each at `/sources/<name>`. The local-files connector reads those paths; without this override it has nothing under `/sources` to see.
+
+**How to turn it on.** Copy [`compose.sources.example.yaml`](compose.sources.example.yaml) to `compose.sources.yaml` in this folder, edit the made-up paths to folders on this machine, and run Compose **from `local/`** with both files named:
+
+```sh
+docker compose -f compose.yaml -f compose.sources.yaml up -d --wait
+```
+
+Or set `COMPOSE_FILE=compose.yaml:compose.sources.yaml` in `local/.env`: that works for commands run from `local/`.
+
+**What does not work, and why.** The usual command from the repository root (`docker compose up -d --wait`) does not include the override, and neither does `COMPOSE_FILE` in `local/.env` when Compose runs from the root. Compose reads `COMPOSE_FILE` from the project folder's own `.env`. From the root, the stack starts with no source mounts and no warning.
+
+**The operator's copy stays private.** `local/compose.sources.yaml` is listed in `.gitignore` and `.dockerignore`: Git ignores it, and the site image's build leaves it out. Keep it that way; it names real folders on this machine. The example file stays tracked.
+
+**Nested folders.** A host folder inside another mounted host folder shows up twice in the container. The deployment's settings for the local-files connector decide which feed owns it.
+
+**Who can see them.** Any workspace on the install can use any mounted folder. A local install has one owner and no sign-in. Mount folders only on an install meant for the people allowed to see them.
+
+**A missing host folder fails the start on purpose.** The override uses the long bind form with `create_host_path: false`, so Docker does not create an empty folder when the path is missing. An empty mount would look like every file was deleted to a sync. `docker compose config` does not check this; it shows only at start.
+
+**A drive that is not attached.** A folder on a drive that is not attached can still mount as empty. The connector guards against that: a source may be empty only if the operator has put an empty file named `.foundry-source` in that host folder. The connector only reads it; it does not create the marker.
+
+**Check the mounts are in place** (with your override pointed at a folder that exists; no containers need to start for `config`):
+
+```sh
+# From local/, both files named: the bind under foundry with read_only and
+# create_host_path false.
+docker compose -f compose.yaml -f compose.sources.yaml config
+
+# From local/, with COMPOSE_FILE set in local/.env: the same bind.
+docker compose config
+
+# From the repository root: no source bind (the trap above).
+docker compose config
+```
+
 ## Ports
 
 The site must stay on `http://localhost:3000` and the store on `http://localhost:8333`: the site refuses any other host, and documents upload to the address Foundry signs. To move them, edit `local/compose.yaml`:

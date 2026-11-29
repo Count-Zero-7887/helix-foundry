@@ -27,3 +27,6 @@ coverage
 
 # The helper's build
 /agent-host/dist
+
+# Operator's local source mounts (copy of compose.sources.example.yaml).
+local/compose.sources.yaml
