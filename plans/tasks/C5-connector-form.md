@@ -1,6 +1,6 @@
 # C5. A form for the local-files connector in the site
 
-**Status:** ready to start. **Size:** medium. **Targets:** `release-0.1`. **Order:** runs alongside C4. It touches the site, the mock and their tests only, so it shares no file with C4 or C3.
+**Status:** ready to start. **Size:** medium. **Targets:** `release-0.1`. **Order:** runs alongside C4. It touches the site, the mock and their tests only, so it shares no file with C4. C3 (PDFs) adds one field to this form; see "If C3 has merged". **Brief revised** on 2026-11-29 after review, before any work started; see "What changed in this brief" at the end.
 
 ## Why
 
@@ -8,7 +8,7 @@ The backend has a connector kind named `local_files` (task C1). It can only be c
 
 This task lets a person add, read and edit a local-files connector from the Connectors page of a local install.
 
-Not in this task: any backend change, any change to the API contract, PDFs (C3 adds one field to this form later), and a report page.
+Not in this task: any backend change, any change to the API contract, and a report page.
 
 ## What the backend takes
 
@@ -42,12 +42,15 @@ The rules the backend enforces, which the form mirrors so a person sees a proble
 
 - at least one feed. A feed `name` fits `^[a-z][a-z0-9_]{0,19}$` and is unique
 - `buckets` is 1 to 8. Blank means 1
-- a role's `role` fits `^[a-z][a-z0-9_]{0,19}$`. Its `match` is not blank
+- a role's `role` fits `^[a-z][a-z0-9_]{0,19}$`. Its `match` is not blank. It is a pattern in Go's `path.Match` syntax. The form checks only that it is not blank; the backend refuses a malformed one, and the form shows that message
 - a role's `stream` is optional and fits `^[a-z][a-z0-9_]{0,10}$`. It may not be `text`, `derived`, `pdf`, or `text_` followed by a number
-- one `stream` name may not be used by both a `derived` rule and a rule that is not `derived`
+- within one feed, one `stream` name may not be used by both a `derived` rule and a rule that is not `derived`. Two feeds may each use the same `stream` name
+- every final stream name is unique across the whole connector. The final names are `<feed>_<stream>` for a rule with a stream; `<feed>_text` for one bucket, or `<feed>_text_1` to `<feed>_text_<n>` for more; and `<feed>_derived` when a `derived` rule names no stream and tool-made files are included. Example of a clash: a feed named `notes_calls`, and the stream `calls_text` on a feed named `notes`, both give `notes_calls_text`
 - a non-empty `only` list must name exactly the connector's feeds: none missing, none extra. A `path` is relative, with no leading slash and no `..`
 - there is no credential
 - **after creation only `allowEmpty` may change.** The backend refuses any other edit with a message that names `allow_empty`
+
+Read these rules in the backend itself before you mirror them: `explainLocalSettings` and `localStreams` in `backend/connector/localfiles.go`.
 
 The backend stays the authority. When it refuses something the form let through, show its message as the form shows any other refusal.
 
@@ -67,6 +70,7 @@ Before you change anything, list in the pull request every file an existing kind
 Two precedents to read in full before writing:
 
 - `src/web/areas/data/connection-s3.tsx`: a kind whose fields live in a file of their own, beside `connection-form.tsx`
+- `playwright.config.ts`: the `local` project runs only `tests/e2e/local/**/*.spec.ts`. Everything else under `tests/e2e/` runs as a hosted site, where this kind is never offered
 - `src/web/areas/data/event-source-form.tsx` and `tests/unit/event-source-form.test.ts`: a kind with no credential, with its logic tested apart from its component
 
 ## Build
@@ -85,10 +89,10 @@ Add `src/web/areas/data/local-files.ts`. Keep it free of React so it is tested o
 - the form's shape. Every field is text as typed, as in `ConnectionForm`: a list of feeds (name, buckets, a list of role rules), `includeDerived`, `allowEmpty`, and the `only` list as one block of text
 - an empty form: one feed with a blank name and `buckets` of `1`, no rules, both switches off, an empty `only`
 - form to config: trim every name, turn a blank `buckets` into 1, drop a rule whose every field is blank, leave `stream` out when blank
-- config to form, so a stored connector opens in the form. The round trip form to config to form gives the same form
+- config to form, so a stored connector opens in the form. Config to form to config gives the same config. Form to config to form gives the tidied form, which is not always the one typed: names are trimmed, a blank `buckets` becomes 1 and blank rules are dropped
 - the `only` text: one file per line, written `feed/relative/path`. The feed is everything before the first slash. Blank lines are ignored
 - problems: one function that returns, for a form, a message beside each field that breaks a rule in "What the backend takes". Name the field and the fix, in plain words
-- what an edit may send: given the stored config and the form, the config to send is the stored config with only `allowEmpty` taken from the form
+- what an edit may send: the stored config, exactly as the backend returned it, with only `allowEmpty` taken from the form. Change that one field on the stored object. Do not rebuild the config from the form: a newer backend may have added a field this form does not know, and it must go back unchanged
 
 Wire it into `model.ts` where the other kinds are wired (`ConnectionForm`, `emptyForm`, `formFromConfig`, `toConfig`, `hasCredential`, `suggestedName`, `sourceSummary`). This kind has no credential: it is never asked for one, on create or on edit.
 
@@ -96,7 +100,7 @@ Wire it into `model.ts` where the other kinds are wired (`ConnectionForm`, `empt
 
 ### 3. The form
 
-Add `src/web/areas/data/local-files.tsx` for this kind's fields and render it from `connection-form.tsx`, as `connection-s3.tsx` is rendered.
+Add `src/web/areas/data/local-files-form.tsx` for this kind's fields and render it from `connection-form.tsx`, as `connection-s3.tsx` is rendered. The two new files must not share a base name: imports here carry no extension, so `./local-files` would always resolve to the `.ts` file.
 
 - **Feeds.** One row per feed: name, buckets. A button adds a feed, and each row can be removed. At least one row stays.
 - **Role rules**, under each feed, closed by default: role, match, stream, and a "made by a tool" switch for `derived`. A button adds a rule.
@@ -112,7 +116,8 @@ The Test button works as for any kind. Its result already lists the discovered t
 
 ### 4. Where it is offered
 
-- `connect-data.tsx`: offer **Local files** with the line "Markdown and text files from folders on this machine". Show it only when the site runs as a local install (`LOCAL` in `src/shared/deployment.ts`) and the kinds the backend returns include `local_files`. A hosted site never shows it.
+- `connect-data.tsx`: offer **Local files** with the line "Markdown and text files from folders on this machine". Show it only when both hold: the site runs as a local install (`LOCAL` in `src/shared/deployment.ts`), and the kinds the backend returns include `local_files` as available. A hosted site never shows it.
+- The same two conditions guard the other way in: a link that names the kind to add, as the other kinds' links do. On a hosted site, or when the backend does not list the kind as available, that link does not open this form.
 - `connection.tsx`: the connection's page shows its settings as the other kinds do: each feed with its buckets and its number of rules, whether tool-made files are included, whether an empty folder is allowed, and how many files the `only` list names.
 
 ### 5. The guide
@@ -129,8 +134,9 @@ The Test button works as for any kind. Its result already lists the discovered t
 `mock/routes/data-sources.ts` and `mock/routes/data.ts`, so `pnpm dev:mock:local` shows the whole flow with no backend:
 
 - the kinds list includes `local_files`
-- a test returns one table, `files`, with its eight columns, and one warning line in the shape C4 will send: `feed notes: 3 files to import, 1 left out (1 other_type)`
-- create stores the connector with no credential, and a first sync gives it rows and one document set per stream (`<feed>_text`, or `<feed>_<stream>` for a rule with a stream)
+- a test returns one table, `files`, with its eight columns, and one warning line in the shape C4 sends: `feed notes: 3 candidate files, 1 left out (1 other_type)`
+- create stores the connector with no credential, and a first sync gives it rows and one document set per final stream name, built by the rule in "What the backend takes": a feed with two buckets gives `<feed>_text_1` and `<feed>_text_2`; two rules that share a stream give one `<feed>_<stream>` set; a `derived` rule with no stream gives `<feed>_derived` only when `includeDerived` is on
+- a `match` of `[` is refused with the backend's message, `feed <feed> role <role> match "[" is not a path.Match pattern`, so the form's handling of a backend refusal can be seen
 - an update that changes anything but `allowEmpty` is refused with the backend's own message: `only allow_empty can change after a local files connector is created; create a new connector to change feeds, roles, streams, buckets, only or include_derived`
 - a feed name the mock treats as having no folder, so the refusal path can be seen: use `missing`, refused with `feed missing has no folder`
 
@@ -140,17 +146,31 @@ Use made-up feed names and file names.
 
 Several files list the kinds for usage counts or analytics. Add this kind to such a list only where a type or an existing test requires every kind to be there. Add no new event. Name each of these files you changed, and why, in the pull request.
 
+## If C3 has merged
+
+C3 adds one setting to a feed, `pdfBuckets` (0 to 8, default 0), which gives PDF streams named `<feed>_pdf` or `<feed>_pdf_1` to `<feed>_pdf_<n>`. Whichever of the two pull requests, C3 or this one, merges second owns the form's side of it.
+
+If C3 has merged when you start, or merges before you finish: merge `release-0.1` into this branch, a merge and not a rebase, and build the combined result here:
+
+- `pdfBuckets` in the feed's type in `src/shared/wfe.ts`
+- a "PDF streams" number field (0 to 8) beside "buckets", fixed after creation like the rest, with its problems (below 0, above 8) and its final stream names in the uniqueness check
+- the mock: a feed with `pdfBuckets` 1 gives a `<feed>_pdf` set, and with 2 gives `<feed>_pdf_1` and `<feed>_pdf_2`
+- one line in the guide
+- tests: a connector created with `pdfBuckets` 2 has both PDF sets, and an edit that changes only `allowEmpty` sends `pdfBuckets` back unchanged
+
+If C3 has not merged when you finish, leave all of this out and say so. C3 then builds it. Test 8 below already makes sure this form does not drop the field in the meantime.
+
 ## Files you may change
 
 - `src/shared/wfe.ts`
-- `src/web/areas/data/local-files.ts` and `src/web/areas/data/local-files.tsx` (new)
+- `src/web/areas/data/local-files.ts` and `src/web/areas/data/local-files-form.tsx` (new)
 - `src/web/areas/data/model.ts`, `connect-data.tsx`, `connection-form.tsx`, `connection.tsx`, `connection-guides.tsx`, and `data.css` for this form's styles
 - `src/web/kit/SourceLogo.tsx`
 - `src/web/areas/ontology/new-ontology.tsx`, only if it names kinds one by one
 - `mock/routes/data-sources.ts`, `mock/routes/data.ts`
 - the usage and analytics lists in step 7, under that step's rule
 - `tests/unit/local-files.test.ts` (new), `tests/unit/data-model.test.ts`, `tests/unit/data-mock.test.ts`, and any existing unit test that counts or lists the kinds
-- `tests/e2e/data.spec.ts`, to add one spec
+- `tests/e2e/local/local-files.spec.ts` (new), and `tests/e2e/data.spec.ts` for one hosted check
 
 Nothing under `backend/`, `contract/`, `agent-host/` or `local/`. If you need another file, stop and say so in the pull request.
 
@@ -163,15 +183,16 @@ Unit tests with Vitest, on made-up names. Each must fail without your change.
 3. Form to config: names trimmed, a blank `buckets` becomes 1, a fully blank rule is dropped, a blank `stream` is left out, both switches carried.
 4. Config to form to config is the same config, for a config with two feeds, two rules, one stream and an `only` list.
 5. The `only` text: three lines with one blank line between give three entries; a path with slashes keeps them; a line with no slash is a problem.
-6. Problems, one case each: a feed name with a capital, a duplicate feed name, `buckets` of 0 and of 9, a bad role name, a blank `match`, a bad stream name, each reserved stream name (`text`, `derived`, `pdf`, `text_2`), one stream used by a `derived` and a plain rule, an `only` entry for a feed the form does not have, an `only` list that leaves out one of the form's feeds, a path with `..`, a path with a leading slash.
-7. An edit: with a stored config and a form where the feed name, a rule and `allowEmpty` all differ, the config sent equals the stored config except for `allowEmpty`.
-8. `sourceSummary`: one feed, two feeds, three feeds.
-9. No credential: `hasCredential` and the form's "can test" and "can save" rules never ask this kind for one, on create or on edit.
-10. The name for a person is `Local files`, wherever the site names a kind.
-11. The mock: the kinds list holds `local_files`; a test returns the `files` table and the warning line; create then read gives the same config; the refused update returns the message above and leaves the stored config as it was; the feed `missing` is refused.
-12. Offered only on a local install: with `LOCAL` false, the add-data choices do not hold this kind.
+6. Problems, one case each: a feed name with a capital, a duplicate feed name, `buckets` of 0 and of 9, a bad role name, a blank `match`, a bad stream name, each reserved stream name (`text`, `derived`, `pdf`, `text_2`), one stream used by a `derived` and a plain rule in one feed, two final stream names that clash across feeds (a feed `notes_calls`, and the stream `calls_text` on a feed `notes`), an `only` entry for a feed the form does not have, an `only` list that leaves out one of the form's feeds, a path with `..`, a path with a leading slash.
+7. Not problems: the same `stream` name on two different feeds; a `match` of `[`, which only the backend can judge.
+8. An edit: with a stored config and a form where the feed name, a rule and `allowEmpty` all differ, the config sent equals the stored config except for `allowEmpty`. A stored config with a field this form does not know, `pdfBuckets: 2` on a feed, still has it in the config sent.
+9. `sourceSummary`: one feed, two feeds, three feeds.
+10. No credential: `hasCredential` and the form's "can test" and "can save" rules never ask this kind for one, on create or on edit.
+11. The name for a person is `Local files`, wherever the site names a kind.
+12. The mock: the kinds list holds `local_files`; a test returns the `files` table and the warning line; create then read gives the same config; the refused update returns the message above and leaves the stored config as it was; the feed `missing` and the `match` of `[` are refused with their messages. For a fixture with two feeds, one with two buckets, one with two rules sharing a stream and a `derived` rule with no stream: the document sets are exactly the final stream names, with `includeDerived` off and with it on.
+13. Offered only when both conditions hold: with `LOCAL` false the add-data choices do not hold this kind; with `LOCAL` true and the kind missing from the backend's kinds, or listed as unavailable, they do not hold it either. In each of those cases a link that names the kind does not open the form.
 
-If `pnpm e2e` runs here against the mock with no Docker, add one spec to `tests/e2e/data.spec.ts`: add a local-files connector through the form, see its warning line after Test, save it, open it, and see that only "Allow an empty folder" can be changed. If it cannot run here, say so and say why.
+**In the browser.** The local Playwright project runs against the mock and needs no Docker. Add `tests/e2e/local/local-files.spec.ts`, since a spec anywhere else runs as a hosted site: reach the form from the add-data picker and again from a link that names the kind; add a connector, see its warning line after Test, save it, open it, and see that only "Allow an empty folder" can be changed; change it, save, and see the other settings unchanged. In `tests/e2e/data.spec.ts`, which runs hosted, add one check that the kind is not offered and its link does not open the form. Run both with `pnpm e2e`. If they cannot run here, say so and say why.
 
 ## Rules
 
@@ -209,4 +230,17 @@ These need a running stack and a browser, and are not yours to do:
 
 ## When you finish
 
-Replace the pull request description with: the list from "First step", what you built, each file you changed, the gate results before and after, which usage or analytics lists you touched and why, whether the e2e spec ran, which choices in this brief you think are wrong and why, and anything you did not do. Then mark the pull request ready for review. Do not merge it.
+Replace the pull request description with: the list from "First step", what you built, each file you changed, the gate results before and after, which usage or analytics lists you touched and why, whether the two browser specs ran, whether you did the C3 part and why, which choices in this brief you think are wrong and why, and anything you did not do. Then mark the pull request ready for review. Do not merge it.
+
+## What changed in this brief
+
+Revised on 2026-11-29 after review, before any work started:
+
+- The browser spec was put in `tests/e2e/data.spec.ts`. That file runs as a hosted site, where this kind is never offered, so the spec would have tested nothing. It is now a file under `tests/e2e/local/`, with one hosted check beside it.
+- The two new files were named `local-files.ts` and `local-files.tsx`. An import with no extension would always pick the first. The component is now `local-files-form.tsx`.
+- The rule about a `derived` stream did not say it holds within one feed, and the rule that final stream names are unique across feeds was missing.
+- "Form to config to form gives the same form" is not true once names are trimmed and defaults filled in. The round trip that must hold is config to form to config.
+- An edit now changes one field on the stored config and keeps everything else, including fields this form does not know.
+- The mock's warning line and its document sets now match what the backend really sends.
+- The kind is guarded on a direct link too, and by both conditions: a local install, and the backend listing the kind as available.
+- Nothing said who adds the PDF field if C3 lands first. Whichever merges second does.
