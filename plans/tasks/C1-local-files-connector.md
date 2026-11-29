@@ -1,6 +1,6 @@
 # C1. Local-files connector: table and Markdown streams
 
-**Status:** ready to start. **Size:** large. **Targets:** `release-0.1`. **Brief revised** on 2026-11-29 after review; see "What changed in this brief" at the end.
+**Status:** ready to start. **Size:** large. **Targets:** `release-0.1`. **Brief revised twice** after review, on 2026-11-29; see "What changed in this brief" at the end.
 
 ## Why
 
@@ -10,15 +10,35 @@ It only adds a kind. It does not change the sync engine, any existing kind, or h
 
 Out of scope here, each its own later task: PDFs, a fuller sync report, the site form for this kind, the Compose mount (task C6), and any non-file source.
 
+## Who may use it
+
+A local Foundry install has one owner and no sign-in, and its plan turns every connector kind on for every workspace. So any workspace on an install can use any feed the deployment mounts. This kind is meant for an install dedicated to the people allowed to see those folders. It does not add a per-workspace permission. Say so in the kind's own documentation comment.
+
 ## Where it may read
 
-The deployment decides which folders exist. The API only picks among them by name.
+The deployment decides which folders exist and which part of each a feed owns. The API only picks among feeds by name.
 
-- Add one deployment setting for the sources base folder, default `/sources`. It is set in the backend's configuration, never through the API.
-- A feed named `notes` reads `<sources base>/notes` and nothing else. A connector's settings carry no path.
-- Check this boundary every time settings arrive (create, test, edit) and again at every sync: the feed's folder exists under the base, and every file, after resolving symlinks, is still inside that feed's folder.
+Deployment settings, set in the backend's configuration and never through the API:
+
+- the sources base folder, default `/sources`
+- for a feed, an optional list of `exclude` subfolders, relative to that feed's folder
+
+A feed named `notes` reads `<sources base>/notes`, minus its excluded subfolders, and nothing else. A connector's settings carry no path.
+
+Check the boundary every time settings arrive (create, test, edit) and again at every sync:
+
+- the feed's folder, after resolving symlinks, is still inside the sources base
+- every file, after resolving symlinks, is still inside that feed's folder
 
 Why: the backend container also holds the install's secrets. An API caller who could name any path could import those files as documents.
+
+### One owner for each subtree
+
+Feeds are mounted side by side under the sources base. A host folder that sits inside another feed's host folder is then visible twice: once through its own mount and once inside the broad feed. The deployment gives such a subtree one owner by listing it under `exclude` on the broad feed.
+
+Apply ownership first, before role rules, the `only` list and the per-stream counts. It applies even when a connector selects only the broad feed: an excluded subtree is never read through the broad feed.
+
+Two different files that happen to hold the same bytes are two documents. Do not merge by content.
 
 ## Settings
 
@@ -34,16 +54,27 @@ Stored with the connector. There is no credential.
       "roles": [
         {
           "role": "transcript",
-          "match": "**/transcript.md",
+          "match": "transcript.md",
           "stream": "transcripts"
         },
         {
-          "role": "summary",
-          "match": "**/summary.md",
-          "stream": "summaries",
+          "role": "notes",
+          "match": "notes.md",
+          "stream": "generated",
+          "derived": true
+        },
+        {
+          "role": "outline",
+          "match": "outline-*.md",
+          "stream": "generated",
           "derived": true
         }
       ]
+    },
+    {
+      "name": "calls",
+      "buckets": 1,
+      "roles": [{ "role": "transcript", "match": "*" }]
     }
   ],
   "include_derived": false,
@@ -54,19 +85,30 @@ Stored with the connector. There is no credential.
 
 - `name`: `^[a-z][a-z0-9_]{0,19}$`, unique. A source whose usual label has a hyphen is given a name with an underscore.
 - `buckets`: 1 to 8, default 1.
-- `roles`: optional. A role name fits `^[a-z][a-z0-9_]{0,19}$`. The first rule whose `match` fits the file's path under the feed's folder sets its role. No match means role `unknown`.
+- `roles`: optional. A role name fits `^[a-z][a-z0-9_]{0,19}$`. The first rule that matches sets the file's role. No rule matching means role `unknown`.
+- `match`: a pattern in the standard library's `path.Match` syntax, compared with the file's **name**, not its path. So it applies at the feed's root and in every subfolder alike. `*` matches every file. There is no `**`; the backend has no library for it.
 - `stream` on a rule: optional, `^[a-z][a-z0-9_]{0,10}$`. Files with that role go to their own stream. Without it they go to the feed's default stream.
-- `derived` on a rule: the material was generated by a tool from another file. `include_derived` false leaves it out.
+- `derived` on a rule: the material was generated by a tool from another file. `include_derived` false leaves it out of rows and documents.
 - `allow_empty`: see "Never an empty success".
-- `only`: optional list of `{ "feed": "...", "path": "..." }`. When set, nothing else is read.
+- `only`: optional list of `{ "feed": "...", "path": "..." }`. When set, nothing else is read. Every `feed` in it must be one of this connector's feeds.
 
-`buckets` and `only` are fixed for the life of the connector. An edit that changes either is refused. Changing them would move documents between streams or shrink what a full read sees, and a full read removes what it does not see.
+Stream rules, checked in `Prepare`:
+
+- Several rules may share one `stream` when they agree on `derived`. They make one stream.
+- A `stream` used by both a `derived` and a non-derived rule is refused.
+- A `stream` may not be `text`, `derived`, `pdf`, or `text_` followed by a number. Those names belong to the default streams.
+
+### Settings do not change after creation
+
+A file's `id` contains its feed and its role, and its stream follows from its role rule and bucket. Changing a feed name, a role rule, a stream, `buckets`, `only` or `include_derived` would change keys or move documents, and a full read removes what it no longer sees.
+
+After creation only `allow_empty` may be edited. Refuse any other change in the API's update path (`UpdateConnector` in `backend/api/connectors.go`, which already has the saved settings). For a different feed list or routing, a person creates a new connector.
 
 File types taken in this task: `.md`, `.markdown`, `.txt`. Everything else is left out and counted.
 
 ## What it offers
 
-**One table, `files`**, keyed by one string column, `id`. Columns: `id`, `feed`, `role`, `relative_path`, `bytes`, `modified_at`, `content_sha256`, `derived`. No column holds the time of the scan. Foundry compares a table between syncs by hashing each whole row, so a scan time would turn every row into a change on every sync.
+**One table, `files`**, keyed by one string column, `id`. Columns: `id`, `feed`, `role`, `relative_path`, `bytes`, `modified_at`, `content_sha256`, `derived`. `content_sha256` is the digest of the file's own bytes. No column holds the time of the scan: Foundry compares a table between syncs by hashing each whole row, so a scan time would turn every row into a change on every sync.
 
 **Streams**, all Markdown, attached to `files`, built from the settings as `granola.go` builds its streams:
 
@@ -77,29 +119,34 @@ File types taken in this task: `.md`, `.markdown`, `.txt`. Everything else is le
 | `<feed>_text_1` to `<feed>_text_<buckets>` | every other file, split by bucket              |
 | `<feed>_derived`                           | `derived` files whose rule names no `stream`   |
 
-A `derived` stream exists only when `include_derived` is true. A stream name must fit `^[a-z][a-z0-9_]{0,31}$` and never change. In `Prepare`, refuse settings that would give two streams the same name.
+A stream that holds `derived` files exists only when `include_derived` is true.
 
 **Each document:**
 
 | Field        | Value                                                                             |
 | ------------ | --------------------------------------------------------------------------------- |
 | `ExternalID` | the row's `id`: `<feed>.<role>.<hex SHA-256 of feed, a zero byte, relative_path>` |
-| `Version`    | `r1.<hex SHA-256 of the file's bytes>`                                            |
+| `Version`    | `r1.<hex SHA-256 of content digest, modification time, role and title>`           |
 | `At`         | the file's modification time                                                      |
 | `Title`      | the file name                                                                     |
 | `URL`        | empty                                                                             |
 | `Text`       | a short header, a blank line, then the file's bytes unchanged                     |
 
-The header is three lines: `Source: <feed>/<relative_path>`, `Modified: <RFC 3339 time>`, `Role: <role>`. Foundry gives its reader only its own storage address for a document, so the readable source reference has to be in the text.
+The header is three lines: `Source: <feed>/<relative_path>`, `Modified: <RFC 3339 time, UTC>`, `Role: <role>`. Foundry gives its reader only its own storage address for a document, so the readable source reference has to be in the text. The date is the file's modification time and the header says so by its label.
 
-Why these choices, each checked in `backend/syncer/documents.go`:
+Rules behind these, each checked in `backend/syncer/documents.go`:
 
 - An ID must be 1 to 255 printable ASCII characters with no space, and a version 1 to 128. A violation fails the **whole sync attempt**. A raw path cannot be an ID.
-- Versions are compared for equality only. The version is a digest of the content because size and modification time can both survive an edit: changing "Friday" to "Monday" and restoring the timestamp keeps both. Never put the time of the scan in a version.
+- Versions are compared for equality only, and a document whose version is unchanged is skipped. So the version must cover **everything the stored document shows**: the content, and the modification time (in UTC, to the microsecond), role and title that go into the header, `At` and the title. If the version covered the content alone, a file whose time changed would keep its old date in the document while its row showed the new one.
+- Never put the time of the scan in a version, or a repeat scan would look like an edit.
+- Take the row, the version and the rendered text from one reading of the file. If the file changes while it is being read, read it again.
 - The bucket is chosen from the `id`, so a file stays in the same stream on every sync.
-- A renamed or moved file is a new document. The old one leaves at the next full read. That is expected.
+- A renamed or moved file is a new document. The old one leaves at the next full read.
 
-This means every eligible file is read on every sync, to compute its digest. That is accepted for local files.
+Two consequences, both accepted:
+
+- Every eligible file is read on every sync, to compute its digest.
+- A file whose modification time changes while its bytes do not is replaced, because its header changes, and Foundry reads the new document again.
 
 ## Every full sync offers everything
 
@@ -107,22 +154,29 @@ During every successful full sync, write a row for **every** eligible file and c
 
 `Want` is how the sync engine learns a document still exists. For an unchanged document it marks it seen and returns false, and you then skip `Put`. A document that is never offered in a full read is removed when the read ends (`finish` in `backend/syncer/documents.go`). A connector that "skips unchanged files" by not offering them would delete the whole import on its second sync.
 
+A file that is really gone, with its folder fully listed, is not offered, and the sync engine removes it. That is correct. A folder that could not be listed is a failure, never an empty result.
+
 ## Never an empty success
 
 A folder that is not mounted looks like an empty folder. So:
 
 1. List every feed's metadata first. Write no row and offer no document until all of this has passed:
-   - the sources base and every feed's folder exist and are directories
+   - the sources base and every feed's folder exist, are directories, and resolve inside the sources base
+   - every folder the feed owns could be listed
    - every file path, after resolving symlinks, is inside its feed's folder
-   - every `only` entry was found
+   - every `only` entry was found. A missing one fails even when `allow_empty` and the marker are present
    - no stream's eligible count is over the deployment's document cap
    - no feed has zero eligible files
-2. A feed with zero eligible files passes only when `allow_empty` is true **and** its folder contains a marker file named `.foundry-source`. The marker proves the folder is really the source and not an empty mount point. It is never imported.
+2. A feed with zero eligible files passes only when `allow_empty` is true **and** its folder contains a marker file named `.foundry-source`. The marker proves the folder is really the source and not an empty mount point. It is only read, and never imported.
 3. On any failure return an error from the sync. Never return success with nothing in it.
 
 The document cap is the deployment's `foundry.documents.max_per_stream`. The sync engine has it, but a connector cannot ask the `DocumentWriter` for it. Pass it to the kind when the catalog is built, at both places `connector.NewCatalog` is called.
 
 Documents publish during the read, 100 at a time. A file that becomes unreadable after the first batch leaves that batch published. That is acceptable as recoverable partial progress: return the error, and the next sync must converge.
+
+## Logs
+
+No log line may contain a file's content, name or path. A file name can identify a person or a meeting. For a failure, log the feed name, the document `id` and the reason. The readable path belongs in the row and the document only.
 
 ## API change
 
@@ -138,9 +192,9 @@ A new kind needs a place in the connector settings, which are a closed list.
 
 - `backend/connector/localfiles.go` and `backend/connector/localfiles_test.go` (new)
 - `backend/syncer/localfiles_test.go` (new, tests only)
-- `backend/connector/connector.go` (registration, and the option that carries the sources base and the cap)
+- `backend/connector/connector.go` (registration, and the option that carries the deployment settings and the cap)
 - `backend/api/service.go` and `backend/workers/foundry-sync-worker/task.go` (the two `NewCatalog` calls only)
-- `backend/config/config.go` and `backend/cmd/foundry/foundry.yaml` (the sources base setting, and the `kinds` list)
+- `backend/config/config.go` and `backend/cmd/foundry/foundry.yaml` (the deployment settings above, and the `kinds` list)
 - `backend/pb/proto/helix/foundry/v1/types.proto`, and the files the two regeneration commands rewrite
 - `backend/api/connectors.go`, and the API and catalog tests that list kinds
 - `contract/` and `src/shared/wfe.ts`, only as `pnpm contract:sync` rewrites them
@@ -149,47 +203,62 @@ In your pull request, name every generated file that changed. If you need a file
 
 ## Tests
 
-All on made-up files in a temporary folder. Each must fail without your change. Tests 1 to 3 run twice: once with a stand-in `DocumentWriter` and `RowWriter`, and once through the real sync engine with its in-memory store, as `backend/syncer/granola_test.go` does.
+All on made-up files in a temporary folder, with made-up names. Each must fail without your change. Tests 1 to 5 run twice: once with a stand-in `DocumentWriter` and `RowWriter`, and once through the real sync engine with its in-memory store, as `backend/syncer/granola_test.go` does.
 
 1. First sync: every eligible file has a row and a document. Second sync, nothing changed: **every** row is written again and `Want` is called once per eligible document; there are zero `Put` calls, zero removals and zero changed rows.
 2. An in-place edit: one `Put`, with the same `id` and the same stream, and the stored text is the new text.
 3. An edit that keeps the file's size and restores its modification time: one `Put`, and the stored text is the new text.
-4. A rename gives a new `id`. Through the real sync engine, the old document is removed at the end of that full read and the new one is present.
-5. A role rule with a `stream` puts its files in `<feed>_<stream>` and nowhere else.
-6. `include_derived` false leaves `derived` files out of rows and documents. True puts them in their stream.
-7. `only` limits the sync to those files. An `only` entry that is missing fails preflight.
-8. Each preflight failure, one test each: missing sources base, missing feed folder, a feed folder that is a file, a symlink that leaves the feed's folder, an over-cap stream with the cap set below 1,000, an empty feed without `allow_empty`, and an empty feed with `allow_empty` but no marker. Assert **zero** row writes and **zero** `Want` or `Put` calls.
-9. An empty feed with `allow_empty` and the marker succeeds, and the marker is not imported.
-10. A read error after the first published batch returns an error. A following sync converges to the expected rows and documents, with no duplicate.
-11. A file with spaces and non-ASCII characters in its path gets a valid `id`.
-12. The made-up source folder is byte-for-byte the same after a sync. The connector only reads.
-13. Through the API: create a `local_files` connector, read it back, and get the same settings. An edit that changes `buckets` or `only` is refused.
-14. Settings validation in `Prepare`: a bad feed name, a duplicate feed name, a bad role or stream name, two streams with the same name, `buckets` out of range, and a feed with no folder under the sources base are each refused.
+4. Only the modification time moves, by one second: one `Put`; `content_sha256` is unchanged; the new time is in the row, in the document's header and in its stored `At`. A following sync has zero `Put` calls and zero changed rows.
+5. A file's earlier bytes are put back in place: the current file wins, under the same `id`.
+6. A rename gives a new `id`. Through the real sync engine, the old document is removed at the end of that full read and the new one is present.
+7. Roles: with a rule matching `*`, a file at the feed's root and a file in a subfolder both get that role, not `unknown`. A feed with no rules gives `unknown`.
+8. Streams: a role rule with a `stream` puts its files in `<feed>_<stream>` and nowhere else. Two rules sharing one derived `stream` give one stream definition. Each collision in "Stream rules" is refused in `Prepare`.
+9. `include_derived` false: no `derived` rule contributes a row or a document. True puts them in their stream.
+10. Subtree ownership. The same made-up child folder is visible twice, as its own feed folder and inside a broad feed's folder, and the deployment excludes it from the broad feed. Selecting both feeds gives one row and one document for a file in it, in the child feed. Selecting only the broad feed gives none. With `include_derived` false, a generated note in the child appears zero times through either view. Two separate files with identical bytes stay two documents.
+11. `only` limits the sync to those files. An `only` entry naming a feed the connector does not have is refused in `Prepare`. A missing `only` file fails preflight, also with `allow_empty` and the marker in place.
+12. Each preflight failure, one test each: missing sources base, missing feed folder, a feed folder that is a file, a feed folder that is a symlink out of the sources base, a file symlink that leaves the feed's folder, a folder that cannot be listed, an over-cap stream with the cap set below 1,000, an empty feed without `allow_empty`, and an empty feed with `allow_empty` but no marker. Assert **zero** row writes and **zero** `Want` or `Put` calls.
+13. An empty feed with `allow_empty` and the marker succeeds, and the marker is not imported.
+14. A read error after the first published batch returns an error. A following sync converges to the expected rows and documents, with no duplicate.
+15. A file with spaces and non-ASCII characters in its path gets a valid `id`.
+16. The made-up source folder is byte-for-byte the same after a sync. The connector only reads.
+17. Logs: a read failure on a file with a distinctive made-up name leaves that name out of every log line. The line has the feed, the `id` and the reason.
+18. Through the API: create a `local_files` connector, read it back, and get the same settings. Editing `allow_empty` works. Each other edit is refused: a feed name, a role rule, a stream, `buckets`, `only`, `include_derived`. After a refused edit, the next full sync leaves the original rows and streams as they were.
+19. Settings validation in `Prepare`: a bad feed name, a duplicate feed name, a bad role or stream name, a bad `match` pattern, `buckets` out of range, and a feed with no folder under the sources base are each refused.
 
 ## Rules
 
 - Add, do not alter. No existing kind changes. Nothing in syncing, drafting, loading, matching or asking changes. If you think one must, stop and say so.
 - Do not run Docker. Do not call any outside service.
-- This repository is public. No secret, real name, host name, address, private file path or text from anyone's data, anywhere: code, tests, fixtures, comments, commits, this pull request. Feed names in tests are made up, such as `notes` and `meetings`.
-- No log line may contain a file's content. Paths in logs are relative to the feed's folder.
+- This repository is public. No secret, real name, host name, address, private file path or text from anyone's data, anywhere: code, tests, fixtures, comments, commits, this pull request. Feed and file names in tests are made up.
 - Do not rebase onto `main`. Its backend expects a newer ontology-agent contract than any published agent speaks.
 
 ## Gates
 
-Run before and after, and report the results as they are:
+The gates that apply to this task. Run them before and after, and report the results as they are:
 
 - root: `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm lint`, `pnpm test`
 - `backend/`: `go build ./...`, `go vet ./...`, your new tests by name, and `go test ./api/...`
 
-The rest of `go test ./connector/...` and `go test ./syncer/...` need test databases you cannot start (`compose.test.yaml`). Report them as awaiting their test service. Do not skip, edit or work around those tests. A reviewer runs both suites against the test databases before merge.
+Not yours to run: the rest of `go test ./connector/...` and `go test ./syncer/...` need test databases you cannot start (`compose.test.yaml`). Report them as awaiting their test service. Do not skip, edit or work around those tests. A reviewer runs both suites against the test databases before merge.
 
-Measured on `f5f7a1e7` on macOS before this task: `pnpm typecheck` and `pnpm lint` pass; `pnpm test` has 4,466 passing and 27 skipped; `go build ./...`, `go vet` and `go test ./api/...` pass. Without the test databases, 11 tests in `backend/connector` and `TestSyncerPostgresSnapshot` in `backend/syncer` fail on connection refused.
+Baseline, all measured on `f5f7a1e7` with a clean checkout, on macOS with Go 1.26.3:
+
+| Check                         | Result                                                    |
+| ----------------------------- | --------------------------------------------------------- |
+| `pnpm typecheck`, `pnpm lint` | pass                                                      |
+| `pnpm test`                   | 4,466 pass, 27 skipped                                    |
+| `go build ./...`              | pass                                                      |
+| `go vet ./...`                | pass                                                      |
+| `go test ./api/...`           | pass                                                      |
+| `go test ./connector/...`     | awaiting test service: 11 tests fail, connection refused  |
+| `go test ./syncer/...`        | awaiting test service: `TestSyncerPostgresSnapshot` fails |
 
 ## Still to be checked by a reviewer
 
 These need a running stack and are not yours to do:
 
 - on a clean install with only made-up files mounted, the connector is created through the API, imports, and reads back its rows and documents
+- the overlapping-folder and time-only cases above, on mounted folders
 - a restart followed by a full sync leaves every item in place with nothing replaced
 - an unmounted source stops at preflight and the last good import is untouched
 - both database-backed suites pass
@@ -200,11 +269,23 @@ List what you built, each file you changed (generated ones named), the gate resu
 
 ## What changed in this brief
 
-Revised before any work started. The first version had four mistakes:
+Revised before any work started.
+
+First revision, 2026-11-29:
 
 - It said a second sync "offers none". That would have deleted the import. Every full sync must offer every eligible document.
 - It let the API name an absolute folder. Feeds now resolve only under the deployment's sources base.
-- It used size and modification time as the version. An edit can keep both. The version is now a content digest.
+- It used size and modification time as the version. An edit can keep both.
 - It did not say how the connector learns the document cap, or how an allowed-empty feed is told from an unmounted one.
+- It added a `stream` on a role rule.
 
-It also adds a `stream` on a role rule, so roles can have their own document sets.
+Second revision, 2026-11-29:
+
+- The version covered the content alone, so a file whose time changed kept its old date in the stored document. The version now covers everything the document shows.
+- Feeds sit side by side under the sources base, so "the longest root wins" could not tell a nested folder from its parent. The deployment now names excluded subfolders.
+- Only `buckets` and `only` were frozen. A changed feed name, role rule or stream also moves documents, so only `allow_empty` may be edited.
+- Patterns used `**`, which nothing in the backend understands. A pattern now matches the file's name with `path.Match`.
+- Two rules could not share a stream. They can now, and the collisions that are refused are listed.
+- Logs could hold relative paths. They hold no name or path.
+- The baseline table mixed two commits and a narrower `go vet`. It is now one commit and the full tree.
+- It says plainly that this kind adds no per-workspace permission.
