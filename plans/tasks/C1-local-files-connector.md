@@ -1,6 +1,6 @@
 # C1. Local-files connector: table and Markdown streams
 
-**Status:** ready to start. **Size:** large. **Targets:** `release-0.1`. **Brief revised three times** after review, on 2026-11-29; see "What changed in this brief" at the end.
+**Status:** fix round after the first implementation review. **Size:** large. **Targets:** `release-0.1`. **Brief revised four times** on 2026-11-29; see "What changed in this brief" at the end.
 
 ## Why
 
@@ -31,6 +31,8 @@ Check the boundary every time settings arrive (create, test, edit) and again at 
 - every file, after resolving symlinks, is still inside that feed's folder
 
 Why: the backend container also holds the install's secrets. An API caller who could name any path could import those files as documents.
+
+A link whose target is missing is not a file. Leave it out and count it (see "What is left out"). Nothing can be read through it. Inside a container this is the usual fate of a link that points to an absolute path on the host. A link that does resolve, to a place outside its feed's folder, still fails the sync.
 
 ### One owner for each subtree
 
@@ -109,9 +111,26 @@ After creation only `allow_empty` may be edited. Refuse any other change in the 
 
 File types taken in this task: `.md`, `.markdown`, `.txt`. Everything else is left out and counted.
 
+### What is left out
+
+Each of these gets no row, no `Want` and no `Put`. Count them per feed in the one info log line, with no name:
+
+- a file of another type
+- any file or folder whose name starts with a dot, at any depth: `.trash`, `.git`, `.obsidian`, `.hidden.md`. The marker `.foundry-source` at a feed's root is still read
+- a link whose target is missing
+- a file whose bytes are not valid UTF-8. This is only known when the file is read. The sync engine refuses such text with an error no retry fixes, so one such file would stop every sync of the connector
+
+A document held from an earlier sync whose file is now left out is not offered, and the full read removes it. That is correct.
+
+An `only` entry must be eligible. If the file it names is missing, is left out by any rule above, or is `derived` while `include_derived` is false, preflight fails. If it turns out not to be valid UTF-8 when it is read, the sync fails with the feed, the `id` and the reason.
+
+### Large files
+
+Never hold a whole large file in memory. Compute `content_sha256` over the whole file as a stream. Keep at most the deployment's `foundry.documents.max_bytes` of its text for the document. When the file is longer than that, cut the kept part back to the last complete character, then check it is valid UTF-8. The sync engine cuts stored text at the same limit and marks it, so nothing past it would be stored anyway. Pass the limit to the kind together with the document cap. `bytes` in the row stays the file's full size.
+
 ## What it offers
 
-**One table, `files`**, keyed by one string column, `id`. Columns: `id`, `feed`, `role`, `relative_path`, `bytes`, `modified_at`, `content_sha256`, `derived`. `content_sha256` is the digest of the file's own bytes. No column holds the time of the scan: Foundry compares a table between syncs by hashing each whole row, so a scan time would turn every row into a change on every sync.
+**One table, `files`**, keyed by one string column, `id`. Columns: `id`, `feed`, `role`, `relative_path`, `bytes`, `modified_at`, `content_sha256`, `derived`. Column types use the names the other kinds use: `bytes` is `integer`, `derived` is `boolean`, the rest are `string`. `content_sha256` is the digest of the file's own bytes. No column holds the time of the scan: Foundry compares a table between syncs by hashing each whole row, so a scan time would turn every row into a change on every sync.
 
 **Streams**, all Markdown, attached to `files`, built from the settings as `granola.go` builds its streams:
 
@@ -203,6 +222,8 @@ A new kind needs a place in the connector settings, which are a closed list.
 - `backend/pb/proto/helix/foundry/v1/types.proto`, and the files the two regeneration commands rewrite
 - `backend/api/connectors.go`, and the API and catalog tests that list kinds
 - `contract/` and `src/shared/wfe.ts`, only as `pnpm contract:sync` rewrites them
+- `local/README.md`: the "Source mounts (local files)" section only. Say how a Docker install sets the two deployment settings: `HELIX_FOUNDRY__SOURCES__BASE` for the sources base, and `HELIX_FOUNDRY__SOURCES__EXCLUDE__<FEED>` with a comma-separated list for a feed's excluded subfolders, both under the `foundry` service's `environment` in the operator's `local/compose.sources.yaml`. Add that block, commented out, to `local/compose.sources.example.yaml`
+- `local/compose.sources.example.yaml`: that commented block only
 
 In your pull request, name every generated file that changed. If you need a file not on this list, stop and say so.
 
@@ -230,6 +251,13 @@ All on made-up files in a temporary folder, with made-up names. Each must fail w
 18. Through the API: create a `local_files` connector, read it back, and get the same settings. Editing `allow_empty` works. Each other edit is refused: a feed name, a role rule, a stream, `buckets`, `only`, `include_derived`. After a refused edit, the next full sync leaves the original rows and streams as they were.
 19. Settings validation in `Prepare`: a bad feed name, a duplicate feed name, a bad role or stream name, a bad `match` pattern, `buckets` out of range, and a feed with no folder under the sources base are each refused.
 
+20. Not UTF-8: a feed holds a valid file, a file that is not valid UTF-8, and a second valid file that sorts after it. The sync succeeds. Both valid files have a row and a document, the other has neither, and its name is in no log line. Through the real sync engine: a held document whose file becomes not UTF-8 is removed at the end of that full read, and the syncs after it succeed.
+21. An `only` entry that names a `derived` file while `include_derived` is false fails preflight, with zero row writes and zero `Want` or `Put` calls. The same with `allow_empty` and the marker in place.
+22. A link whose target is missing is left out and the sync succeeds. A link that resolves outside its feed's folder still fails, as in test 12.
+23. Dot names: a file in `.trash/`, a file named `.hidden.md`, and a file two levels inside `.git/` get no row and no document. The marker at the feed's root still lets an empty feed pass.
+24. A large file, with the text limit set small for the test: the stored text is the header plus at most the limit, and ends on a complete character when the cut falls inside a multi-byte one. `content_sha256` is the digest of the whole file and `bytes` is its full size. An edit past the cut gives one `Put`.
+25. The `files` table declares `bytes` as `integer` and `derived` as `boolean`.
+
 ## Rules
 
 - Add, do not alter. No existing kind changes. Nothing in syncing, drafting, loading, matching or asking changes. If you think one must, stop and say so.
@@ -251,12 +279,14 @@ Baseline, all measured on `f5f7a1e7` with a clean checkout, on macOS with Go 1.2
 | Check                         | Result                                                    |
 | ----------------------------- | --------------------------------------------------------- |
 | `pnpm typecheck`, `pnpm lint` | pass                                                      |
-| `pnpm test`                   | 4,466 pass, 27 skipped                                    |
+| `pnpm test`                   | 4,494 pass                                                |
 | `go build ./...`              | pass                                                      |
 | `go vet ./...`                | pass                                                      |
 | `go test ./api/...`           | pass                                                      |
 | `go test ./connector/...`     | awaiting test service: 11 tests fail, connection refused  |
 | `go test ./syncer/...`        | awaiting test service: `TestSyncerPostgresSnapshot` fails |
+
+The site count is 4,494 on `release-0.1` since P0 merged, where the Docker Compose command is installed. Without it, 27 Compose tests are skipped.
 
 ## Still to be checked by a reviewer
 
@@ -301,3 +331,14 @@ Third revision, 2026-11-29, four cases the second one missed:
 - The date was only tested a whole second apart. One instant, cut to the microsecond, is now used for the row, the version, the header and `At`.
 - A link could reach into an excluded subfolder. Ownership is now decided on the resolved path.
 - An `only` list could leave out one of the connector's feeds. The two must now match exactly.
+
+Fourth revision, 2026-11-29, after the first implementation review. Each of these was a gap in the brief, not in the build:
+
+- It did not say what to do with a file that is not valid UTF-8. The sync engine refuses such text for good, so one file stopped every sync.
+- An `only` entry only had to be found. One that named a `derived` file was dropped without a word.
+- It let a whole file be read into memory, however large.
+- It did not name the column types. The build chose two names no other kind uses.
+- A link with a missing target failed the whole sync. It is now left out.
+- Folders such as `.trash` were read. Names that start with a dot are now left out.
+- Nothing said how a Docker install sets the excluded subfolders.
+- The branch was brought up to date with `release-0.1`, which now holds P0 and C6.
