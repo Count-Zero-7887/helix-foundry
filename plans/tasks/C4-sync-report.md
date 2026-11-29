@@ -1,6 +1,6 @@
 # C4. Sync report: what was left out, and why
 
-**Status:** ready to start. **Size:** medium. **Targets:** `release-0.1`. **Order:** runs alongside C5. C3 starts only after this task has merged, because both rewrite the same functions. **Brief revised** on 2026-11-29 after review, before any work started; see "What changed in this brief" at the end.
+**Status:** ready to start. **Size:** medium. **Targets:** `release-0.1`. **Order:** runs alongside C5. C3 starts only after this task has merged, because both rewrite the same functions. **Brief revised twice** on 2026-11-29 after review, before any work started; see "What changed in this brief" at the end.
 
 ## Why
 
@@ -57,7 +57,7 @@ Four more numbers per feed. Keep them apart; they answer different questions:
 
 **A file with zero bytes is left out**, reason `empty`: no row, no `Want`, no `Put`. Today it becomes a document that holds only the three header lines. Because its size is known from the listing, it is not a candidate, and a feed whose only files are empty is an empty feed for the empty-feed rule.
 
-**A feed that turns out empty once its files are read fails the sync.** If every candidate of a feed is left out during reading (`not_utf8`), and the feed may not be empty (`allow_empty` is false, or the marker is missing), return the same error as an empty feed. Today such a sync succeeds with nothing for that feed, and the engine then removes every document it held from it. Rows and documents already written for earlier feeds in the pass stay, as in any failed pass; the next sync converges.
+**A feed that turns out empty once its files are read fails the sync.** If every candidate of a feed is left out during reading (`not_utf8`), and the feed may not be empty (`allow_empty` is false, or the marker is missing), return the same error as an empty feed. Today such a sync succeeds with nothing for that feed, and the engine then removes every document it held from it. What a failed pass leaves behind is the same here as anywhere: the rows it wrote are in a snapshot that is never published, so the table stays as it was; held documents the pass never offered are not removed; and document batches the engine had already published, a hundred at a time, stay published. The next sync converges.
 
 ## Part 2. The marker check
 
@@ -75,7 +75,11 @@ Give every pass an `attempt` value: a short random id made once at the start of 
 
 Order them by the feeds' order in the settings, then by stream name, then the closing line.
 
-**A pass that fails** writes one line, message `local files pass`, at `Warn`: `complete` false, `stage` (`preflight` when nothing was written, `read` when the failure came while files were being read), `feed` when the failure belongs to one feed, and the `rows` and `offered` reached before it stopped. It carries no message text: the sync worker already logs the failure with its words.
+**A pass that fails** writes one line, message `local files pass`, at `Warn`: `complete` false, `stage`, `feed` when the failure belongs to one feed, and the `rows` and `offered` reached before it stopped. It carries no message text: the sync worker already logs the failure with its words.
+
+`stage` names the step that failed, not how far the counts got. It is `preflight` when the failure came from listing and checking the folders, before any file was read. It is `read` when it came from reading a file or handing it to the engine, also when that was the first file and `rows` and `offered` are still 0.
+
+**A sync can fail before any pass starts.** The engine calls `Discover` first, and a missing sources folder or a missing feed folder fails there. No `attempt` exists yet, so no `local files pass` line is written. That failure is in the connector's sync record and in the worker's own log line. The `preflight` line is for a failure inside the pass, such as a folder that is there but is empty and has no marker.
 
 No line may hold a file's content, name or path. Feed names, stream names, the two ids and numbers only.
 
@@ -104,7 +108,9 @@ When `ForSync` is true, `Discover` returns no warnings and does no more work tha
 
 ### A hook to prove it
 
-Add an `Open` function to `LocalFilesOptions`. Nil means `os.Open`. Every open of a source file or a marker goes through it. A test wraps it to record which paths were opened, in the connector's own tests and in the API test, where the option is already set with `WithLocalFiles`.
+Add an `Open` function to `LocalFilesOptions`. Nil means `os.Open`. Every open of a source file or a marker goes through it.
+
+It returns a small interface, not `*os.File`: just what the kind needs, which is to read, to ask the file's size and time (`Stat`), and to close. A test can then do three things a path list cannot: record which paths were opened, wrap the handle to count the bytes read from it, and return an error in place of a handle. Use it in the connector's own tests and in the API test, where the option is already set with `WithLocalFiles`. C3 uses the same hook.
 
 ## Part 5. Say it in the README
 
@@ -142,32 +148,36 @@ All on made-up files in a temporary folder, with made-up names. Each must fail w
 **The pass line**
 
 7. A pass that ends well: one `local files pass` line with `complete` true and `stage` `done`. Every line of the pass carries the same `attempt`. Two passes carry different ones.
-8. A preflight failure (an empty feed without `allow_empty`): one `local files pass` line with `complete` false, `stage` `preflight`, `rows` 0 and `offered` 0, the feed's name, and no `local files scan` or `local files stream` line.
-9. A read failure after a batch has published. Through the real sync engine, start from an existing import of more than a hundred files, change them all, and make one that sorts late unreadable, as C1's partial-batch test does. The pass line has `complete` false, `stage` `read`, and `rows` equal to the rows written before the failure.
+8. A preflight failure inside the pass: a feed folder that exists, is empty and has no marker. One `local files pass` line with `complete` false, `stage` `preflight`, `rows` 0 and `offered` 0, the feed's name, and no `local files scan` or `local files stream` line.
+9. A read failure after a batch has published. Through the real sync engine, start from an existing import of more than a hundred files, change them all, and make one that sorts late fail to open, with an error from the hook. The pass line has `complete` false, `stage` `read`, and `rows` equal to the rows written before the failure. The documents of the batch that published show their new text, the table still holds its rows from before, and the held document the pass never reached is still there.
+10. A failure on the first file: the hook returns an error for the first candidate. The pass line has `stage` `read`, with `rows` 0 and `offered` 0.
+11. A failure before the pass. Through the real sync engine, start from an existing import and remove the feed's folder. The sync fails, no `local files pass` line is written, and every held document is still there.
 
 **The dry run**
 
-10. `Discover` with `ForSync` false on the feed of test 1 returns the feed line with the same counts as the sync for every reason in the "known without reading" column. The line says `candidate files`. It has no `not_utf8`, and no row is written and no `Want` or `Put` is called.
-11. No source file is read. With the `Open` hook recording paths, a feed that holds files and a marker: after `Prepare` and `Discover` the only path opened is the marker. Make one candidate unreadable (mode 0): the dry run still succeeds and counts it.
-12. The same through the API: the test call's response carries the feed line in `warnings`, and the hook saw no path but the marker.
-13. "A sync would stop" lines, one case each: an empty feed without `allow_empty`, an empty feed with `allow_empty` and no marker, a missing `only` file, an `only` file that is `derived` while `include_derived` is false, and a stream over a small test cap. In each, `Discover` succeeds and the line is exact.
-14. `Discover` with `ForSync` true returns no warnings.
+12. `Discover` with `ForSync` false on the feed of test 1 returns the feed line with the same counts as the sync for every reason in the "known without reading" column. The line says `candidate files`. It has no `not_utf8`, and no row is written and no `Want` or `Put` is called.
+13. No source file is read. With the hook recording paths and counting bytes, a feed that holds files and a marker: after `Prepare` and `Discover` the only path opened is the marker, and zero bytes were read from it. Have the hook return an error for one candidate: the dry run still succeeds and counts it, because it never asks to open it.
+14. The same through the API: the test call's response carries the feed line in `warnings`, the hook saw no path but the marker, and zero bytes were read from it.
+15. "A sync would stop" lines, one case each: an empty feed without `allow_empty`, an empty feed with `allow_empty` and no marker, a missing `only` file, an `only` file that is `derived` while `include_derived` is false, and a stream over a small test cap. In each, `Discover` succeeds and the line is exact.
+16. `Discover` with `ForSync` true returns no warnings.
 
 **The marker**
 
-15. A marker that is a folder, and a marker that cannot be opened (mode 0), do not count: an empty feed with `allow_empty` still fails. A large marker file counts and is not read: assert through the hook that it was opened, and keep its bytes unchanged.
+17. A marker that is a folder does not count, and neither does one the hook refuses with a permission error: an empty feed with `allow_empty` still fails. Use the hook's error for this, not the file's mode; a privileged runner can open a file of mode 0. A large marker file counts, and zero bytes are read from it, on a sync and on a dry run alike: assert the count through the wrapped handle.
 
 **Empty files and empty feeds**
 
-16. Zero bytes, another file remains. Through the real sync engine: a held document's file becomes empty while a second file stays. The sync succeeds, the empty file has no row, and its document is removed at the end of that full read.
-17. Zero bytes, the last file. Through the real sync engine: the only file of a feed becomes empty, with `allow_empty` false. Preflight fails with zero row writes and zero `Want` or `Put` calls, and the held document is still there.
-18. Empty on purpose. Through the real sync engine: with `allow_empty` true and the marker in place, the only file of a feed is deleted. The sync succeeds and the held document is removed.
-19. Empty after reading. Through the real sync engine: the only file of a feed becomes not UTF-8, with `allow_empty` false. The sync fails with the empty-feed message, and the held document is still there. With `allow_empty` true and the marker, the same sync succeeds and removes it.
+None of the connectors in these four tests has an `only` list.
+
+18. Zero bytes, another file remains. Through the real sync engine: a held document's file becomes empty while a second file stays. The sync succeeds, the empty file has no row, and its document is removed at the end of that full read.
+19. Zero bytes, the last file. Through the real sync engine: the only file of a feed becomes empty, with `allow_empty` false. Preflight fails with zero row writes and zero `Want` or `Put` calls, and the held document is still there.
+20. Empty on purpose. Through the real sync engine: with `allow_empty` true and the marker in place, the only file of a feed is deleted. The sync succeeds and the held document is removed.
+21. Empty after reading. Through the real sync engine: the only file of a feed becomes not UTF-8, with `allow_empty` false. The sync fails with the empty-feed message, and the held document is still there. With `allow_empty` true and the marker, the same sync succeeds and removes it.
 
 **Privacy and the rest**
 
-20. Give a file in every left-out reason a distinctive made-up name. No log line and no warning holds any of those names.
-21. Every existing `LocalFiles` test still passes. Where one asserts the old log message, change the message it looks for and nothing else.
+22. Give a file in every left-out reason a distinctive made-up name. No log line and no warning holds any of those names.
+23. Every existing `LocalFiles` test still passes. Where one asserts the old log message, change the message it looks for and nothing else.
 
 ## Rules
 
@@ -204,7 +214,8 @@ These need a running stack and are not yours to do:
 
 - on mounted made-up folders, the test call's warnings match what the first sync then reports
 - the log lines of a real sync hold no file name, and the lines of one sync share one `attempt`
-- an unmounted folder leaves a failed `local files pass` line and the last good import untouched
+- a mounted folder that is empty and has no marker leaves a failed `local files pass` line with stage `preflight`, and the last good import untouched
+- a feed folder that is missing fails the sync before any pass: the sync record shows the failure, there is no pass line, and the last good import is untouched
 - both database-backed suites pass
 
 ## When you finish
@@ -222,3 +233,10 @@ Revised on 2026-11-29 after review, before any work started:
 - It did not say that the pass's lines stop before the engine publishes.
 - "Opens no file" was not true: the marker is opened, and `Prepare` lists the folders too. The marker check is now bounded and a hook proves the rest.
 - The zero-byte test had one outcome. It has three now, and a feed that turns out empty once its files are read fails like any empty feed.
+
+Second revision, 2026-11-29:
+
+- It said a failed pass keeps "rows and documents already written". That mixed three things. Rows are in a snapshot that is never published, unseen held documents are kept, and document batches already published stay published.
+- `stage` was `preflight` whenever nothing had been written. It now names the step that failed, so a failure on the first file is `read`.
+- A missing folder fails in `Discover`, before a pass exists, so it leaves no pass line. The brief and the reviewer's checks now say so, and a test covers it.
+- The hook recorded paths only, which could not show that a marker was not read. It now returns a handle a test can wrap to count bytes, and can return an error, so no test depends on a file's mode.
