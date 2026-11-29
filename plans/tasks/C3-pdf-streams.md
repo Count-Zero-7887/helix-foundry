@@ -158,9 +158,9 @@ All on made-up files in a temporary folder. For a PDF, write a few made-up bytes
 22. Memory is bounded: with the limit set small, a PDF made to grow to many times the limit during its read never has more than the limit plus one byte read from it. Show it by wrapping the handle the `Open` hook returns and counting the bytes read.
 23. Which reason, in a feed that takes no PDFs. One feed whose `pdf_buckets` is 0 holds one text file, so its sync can finish, a PDF over the size limit, and a zero-byte PDF. Both PDFs are `pdf_off`.
 24. Which reason, in a feed that takes PDFs and has no `only` list. It holds one valid PDF, so its sync can finish, a `derived` PDF over the size limit (`pdf_derived`, with `include_derived` false and with it true), a zero-byte PDF (`empty`), and a plain PDF over the size limit (`pdf_over_size`).
-25. Which reason, with an `only` list that names one valid PDF. The feed also holds a PDF over the size limit and a zero-byte PDF, neither on the list: both are `not_selected`. Put the zero-byte PDF on the list instead and preflight fails, because it is not eligible.
+25. Which reason, with an `only` list that names one valid PDF. The feed also holds a PDF over the size limit and a zero-byte PDF, neither on the list: both are `not_selected`. Then, as a second case, put the zero-byte PDF on the list instead. It is not eligible, so the dry run returns the "a sync would stop" line for it, and the sync fails in preflight with zero rows and zero offers. A failed pass writes only its `local files pass` line, so there are no per-feed counts to compare in this case.
 
-In tests 23 to 25, run the dry run and then the sync on the same unchanged files: both give every reason the same count.
+In tests 23 to 25, wherever the sync finishes, run the dry run and then the sync on the same unchanged files: both give every reason the same count.
 
 26. Every existing `LocalFiles` test still passes unchanged.
 
@@ -221,3 +221,7 @@ Second revision, 2026-11-29:
 - `derived_off` came before `pdf_derived` in the order, so a tool-made PDF could never count as `pdf_derived` with `include_derived` false, which test 9 requires. `derived_off` is for text only.
 - Test 23 asked for results that could not all happen in one feed. It is now three tests, each with a file that lets its sync finish.
 - The bounded-read test counts bytes through the handle the hook returns.
+
+Third revision, 2026-11-29, one clarification:
+
+- Tests 23 to 25 compared the dry run's counts with the sync's in every case. In test 25's second case the sync fails in preflight and writes no per-feed counts. The comparison now applies only where the sync finishes, and that case asserts the warning line and the failed pass.
