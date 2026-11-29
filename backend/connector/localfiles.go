@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -38,10 +39,88 @@ const (
 	localFilesMaxBytesDefault int64 = 1 << 20
 	localFilesTable                 = "files"
 	// localFilesMarker proves an empty feed folder is the source and not an
-	// unmounted folder. It is read and never imported.
+	// unmounted folder. It is opened and never imported.
 	localFilesMarker       = ".foundry-source"
 	localFilesReadAttempts = 4
 )
+
+// Left-out reasons, in the order they are applied and logged.
+var localLeftOutReasons = []string{
+	"dot_name", "no_target", "excluded_subfolder", "not_regular",
+	"other_type", "derived_off", "not_selected", "empty", "not_utf8",
+}
+
+type localLeftOut struct {
+	DotName, NoTarget, ExcludedSubfolder, NotRegular, OtherType int
+	DerivedOff, NotSelected, Empty, NotUTF8                     int
+}
+
+func (l localLeftOut) total() int {
+	return l.DotName + l.NoTarget + l.ExcludedSubfolder + l.NotRegular +
+		l.OtherType + l.DerivedOff + l.NotSelected + l.Empty + l.NotUTF8
+}
+
+func (l localLeftOut) count(reason string) int {
+	switch reason {
+	case "dot_name":
+		return l.DotName
+	case "no_target":
+		return l.NoTarget
+	case "excluded_subfolder":
+		return l.ExcludedSubfolder
+	case "not_regular":
+		return l.NotRegular
+	case "other_type":
+		return l.OtherType
+	case "derived_off":
+		return l.DerivedOff
+	case "not_selected":
+		return l.NotSelected
+	case "empty":
+		return l.Empty
+	case "not_utf8":
+		return l.NotUTF8
+	default:
+		return 0
+	}
+}
+
+type localFeedReport struct {
+	name       string
+	marker     bool
+	candidates int
+	left       localLeftOut
+	rows       int
+	offered    int
+	truncated  int
+}
+
+type localFeedError struct {
+	feed string
+	err  error
+}
+
+func (e *localFeedError) Error() string { return e.err.Error() }
+func (e *localFeedError) Unwrap() error { return e.err }
+
+func localFeedErr(feed string, err error) error {
+	return &localFeedError{feed: feed, err: err}
+}
+
+func (k *localFilesKind) open(path string) (LocalFile, error) {
+	if k.opts.Open != nil {
+		return k.opts.Open(path)
+	}
+	return os.Open(path)
+}
+
+func localAttemptID() string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%x", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b[:])
+}
 
 // A local install has one owner and no sign-in, and its plan turns every
 // connector kind on for every workspace. local_files therefore adds no
@@ -166,10 +245,24 @@ func (k *localFilesKind) Discover(ctx context.Context, src Source) (Discovery, e
 	if err != nil {
 		return Discovery{}, err
 	}
-	if err := k.roots(settings); err != nil {
+	if src.ForSync {
+		if err := k.roots(settings); err != nil {
+			return Discovery{}, err
+		}
+		return Discovery{Tables: []Table{localFilesTableSpec()}}, nil
+	}
+	_, reports, stops, err := k.collect(settings, collectDry)
+	if err != nil {
 		return Discovery{}, err
 	}
-	return Discovery{Tables: []Table{localFilesTableSpec()}}, nil
+	warnings := make([]string, 0, len(reports)+len(stops))
+	for _, feed := range reports {
+		warnings = append(warnings, localDryFeedLine(feed))
+	}
+	for _, stop := range stops {
+		warnings = append(warnings, stop)
+	}
+	return Discovery{Tables: []Table{localFilesTableSpec()}, Warnings: warnings}, nil
 }
 
 func (k *localFilesKind) Sync(ctx context.Context, src Source, table Table, w RowWriter) (Table, error) {
@@ -195,28 +288,134 @@ func (k *localFilesKind) SyncPass(ctx context.Context, src Source, tables []Tabl
 	if err != nil {
 		return tables, err
 	}
-	files, skipped, err := k.plan(settings)
+	attempt := localAttemptID()
+	files, reports, _, err := k.collect(settings, collectSync)
 	if err != nil {
+		feed := ""
+		var fe *localFeedError
+		if errors.As(err, &fe) {
+			feed = fe.feed
+		}
+		k.logPass(ctx, attempt, src.ConnectorID, false, "preflight", feed, 0, 0)
 		return tables, err
 	}
+	byFeed := map[string]*localFeedReport{}
+	for i := range reports {
+		byFeed[reports[i].name] = &reports[i]
+	}
+	streamOffered := map[string]int{}
+	var totalRows, totalOffered int
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
+			k.logPass(ctx, attempt, src.ConnectorID, false, "read", file.feed, totalRows, totalOffered)
 			return tables, err
 		}
-		leftOut, err := k.publishFile(ctx, file, w, docs)
+		result, err := k.publishFile(ctx, file, w, docs)
 		if err != nil {
+			k.logPass(ctx, attempt, src.ConnectorID, false, "read", file.feed, totalRows, totalOffered)
 			return tables, err
 		}
-		if leftOut {
-			skipped[file.feed]++
+		rep := byFeed[file.feed]
+		if result.leftOut {
+			rep.left.NotUTF8++
+			continue
+		}
+		rep.rows++
+		totalRows++
+		if result.offered {
+			rep.offered++
+			totalOffered++
+			streamOffered[file.target]++
+		}
+		if result.truncated {
+			rep.truncated++
 		}
 	}
-	for _, feed := range settings.Feeds {
-		if n := skipped[feed.Name]; n > 0 {
-			log.From(ctx).Info("local files left files out", "feed", feed.Name, "left_out", n)
+	for i := range reports {
+		rep := &reports[i]
+		if rep.candidates > 0 && rep.rows == 0 {
+			if !settings.AllowEmpty {
+				k.logPass(ctx, attempt, src.ConnectorID, false, "read", rep.name, totalRows, totalOffered)
+				return tables, localFeedErr(rep.name, refused(nil, "feed %s has no files", rep.name))
+			}
+			if !rep.marker {
+				k.logPass(ctx, attempt, src.ConnectorID, false, "read", rep.name, totalRows, totalOffered)
+				return tables, localFeedErr(rep.name, refused(nil, "feed %s has no files and no .foundry-source marker", rep.name))
+			}
 		}
 	}
+	for _, rep := range reports {
+		k.logScan(ctx, attempt, src.ConnectorID, rep)
+	}
+	streamNames := make([]string, 0, len(streamOffered))
+	for name := range streamOffered {
+		streamNames = append(streamNames, name)
+	}
+	slices.Sort(streamNames)
+	for _, name := range streamNames {
+		log.From(ctx).Info("local files stream",
+			"attempt", attempt, "connector", src.ConnectorID,
+			"stream", name, "offered", streamOffered[name], "cap", k.cap())
+	}
+	k.logPass(ctx, attempt, src.ConnectorID, true, "done", "", totalRows, totalOffered)
 	return []Table{localFilesTableSpec()}, nil
+}
+
+func (k *localFilesKind) logScan(ctx context.Context, attempt, connectorID string, rep localFeedReport) {
+	args := []any{
+		"attempt", attempt, "connector", connectorID, "feed", rep.name,
+		"candidates", rep.candidates, "rows", rep.rows, "offered", rep.offered,
+		"left_out", rep.left.total(), "truncated", rep.truncated,
+	}
+	for _, reason := range localLeftOutReasons {
+		if n := rep.left.count(reason); n > 0 {
+			args = append(args, "left_out_"+reason, n)
+		}
+	}
+	log.From(ctx).Info("local files scan", args...)
+}
+
+func (k *localFilesKind) logPass(ctx context.Context, attempt, connectorID string, complete bool, stage, feed string, rows, offered int) {
+	args := []any{
+		"attempt", attempt, "connector", connectorID,
+		"complete", complete, "stage", stage,
+		"rows", rows, "offered", offered,
+	}
+	if feed != "" {
+		args = append(args, "feed", feed)
+	}
+	logger := log.From(ctx)
+	if complete {
+		logger.Info("local files pass", args...)
+		return
+	}
+	logger.Warn("local files pass", args...)
+}
+
+func localDryFeedLine(rep localFeedReport) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "feed %s: %d candidate files, %d left out", rep.name, rep.candidates, rep.left.total())
+	if rep.left.total() == 0 {
+		return b.String()
+	}
+	b.WriteString(" (")
+	first := true
+	for _, reason := range localLeftOutReasons {
+		if reason == "not_utf8" {
+			continue
+		}
+		n := rep.left.count(reason)
+		if n == 0 {
+			continue
+		}
+		if !first {
+			b.WriteString(", ")
+		}
+		first = false
+		fmt.Fprintf(&b, "%d %s", n, reason)
+	}
+	b.WriteByte(')')
+	return b.String()
 }
 
 func localFilesTableSpec() Table {
@@ -439,11 +638,20 @@ func (k *localFilesKind) roots(settings LocalFilesSettings) error {
 	return nil
 }
 
+// collectMode chooses how collect treats empty, only and cap rules.
+type collectMode int
+
+const (
+	collectPrepare collectMode = iota // path checks only
+	collectSync                       // preflight fails the sync
+	collectDry                        // record would-stop lines; still succeed
+)
+
 // walk lists every owned folder and refuses a symlink that leaves its feed,
-// unless the target is an excluded subfolder. sync is false for settings
-// checks, which do not apply the empty, cap or only rules.
-func (k *localFilesKind) walk(settings LocalFilesSettings, sync bool) error {
-	_, _, err := k.collect(settings, sync)
+// unless the target is an excluded subfolder. Used by Prepare; it does not
+// apply the empty, cap or only rules.
+func (k *localFilesKind) walk(settings LocalFilesSettings, _ bool) error {
+	_, _, _, err := k.collect(settings, collectPrepare)
 	return err
 }
 
@@ -465,32 +673,28 @@ type localPlanned struct {
 	required bool // named by only: invalid UTF-8 fails the sync instead of being left out
 }
 
-func (k *localFilesKind) plan(settings LocalFilesSettings) ([]localPlanned, map[string]int, error) {
-	return k.collect(settings, true)
-}
-
-func (k *localFilesKind) collect(settings LocalFilesSettings, sync bool) ([]localPlanned, map[string]int, error) {
+func (k *localFilesKind) collect(settings LocalFilesSettings, mode collectMode) ([]localPlanned, []localFeedReport, []string, error) {
 	base, err := k.resolveBase()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var planned []localPlanned
-	skipped := map[string]int{}
+	var reports []localFeedReport
+	var stops []string
 	counts := map[string]int{}
 	for i, feed := range settings.Feeds {
 		lexical, resolved, err := resolveFeed(base, feed.Name)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		roots, err := k.excludeRoots(feed.Name, lexical)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		found, marker, leftOut, err := walkFeed(feed.Name, lexical, resolved, roots)
+		found, marker, left, err := k.walkFeed(feed.Name, lexical, resolved, roots)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		skipped[feed.Name] = leftOut
 		candidates := make([]localCandidate, 0, len(found))
 		byPath := map[string]bool{}
 		for _, file := range found {
@@ -512,17 +716,21 @@ func (k *localFilesKind) collect(settings LocalFilesSettings, sync bool) ([]loca
 		var eligible []localCandidate
 		for _, file := range candidates {
 			if file.derived && !settings.IncludeDerived {
+				left.DerivedOff++
 				continue
 			}
 			if len(settings.Only) > 0 && !only[file.rel] {
+				left.NotSelected++
 				continue
 			}
 			eligible = append(eligible, file)
 		}
+		rep := localFeedReport{name: feed.Name, marker: marker, candidates: len(eligible), left: left}
 		// An only entry has to be a file this feed would import. Missing,
 		// left out, or derived while include_derived is false fails here,
 		// before any row is written, even when an empty feed would be allowed.
-		if sync && len(settings.Only) > 0 {
+		onlyStopped := false
+		if mode != collectPrepare && len(settings.Only) > 0 {
 			eligiblePath := map[string]bool{}
 			for _, file := range eligible {
 				eligiblePath[file.rel] = true
@@ -531,22 +739,41 @@ func (k *localFilesKind) collect(settings LocalFilesSettings, sync bool) ([]loca
 				if item.Feed != feed.Name {
 					continue
 				}
-				if !byPath[item.Path] {
-					return nil, nil, refused(nil, "an only file in feed %s was not found", feed.Name)
+				var stop error
+				switch {
+				case !byPath[item.Path]:
+					stop = refused(nil, "an only file in feed %s was not found", feed.Name)
+				case !eligiblePath[item.Path]:
+					stop = refused(nil, "an only file in feed %s is not eligible", feed.Name)
 				}
-				if !eligiblePath[item.Path] {
-					return nil, nil, refused(nil, "an only file in feed %s is not eligible", feed.Name)
+				if stop == nil {
+					continue
+				}
+				if mode == collectDry {
+					stops = append(stops, fmt.Sprintf("feed %s: a sync would stop: %s", feed.Name, stop.Error()))
+					onlyStopped = true
+					continue
+				}
+				return nil, nil, nil, localFeedErr(feed.Name, stop)
+			}
+		}
+		if mode != collectPrepare && len(eligible) == 0 && !onlyStopped {
+			var stop error
+			switch {
+			case !settings.AllowEmpty:
+				stop = refused(nil, "feed %s has no files", feed.Name)
+			case !marker:
+				stop = refused(nil, "feed %s has no files and no .foundry-source marker", feed.Name)
+			}
+			if stop != nil {
+				if mode == collectDry {
+					stops = append(stops, fmt.Sprintf("feed %s: a sync would stop: %s", feed.Name, stop.Error()))
+				} else {
+					return nil, nil, nil, localFeedErr(feed.Name, stop)
 				}
 			}
 		}
-		if sync && len(eligible) == 0 {
-			if !settings.AllowEmpty {
-				return nil, nil, refused(nil, "feed %s has no files", feed.Name)
-			}
-			if !marker {
-				return nil, nil, refused(nil, "feed %s has no files and no .foundry-source marker", feed.Name)
-			}
-		}
+		reports = append(reports, rep)
 		for _, file := range eligible {
 			item := localPlanned{localCandidate: file, id: localFileID(file.feed, file.role, file.rel), required: only[file.rel]}
 			item.target = localTargetStream(item)
@@ -554,18 +781,30 @@ func (k *localFilesKind) collect(settings LocalFilesSettings, sync bool) ([]loca
 			planned = append(planned, item)
 		}
 	}
-	if sync {
+	if mode != collectPrepare {
 		limit := k.cap()
+		seen := map[string]bool{}
 		for _, file := range planned {
-			if counts[file.target] > limit {
-				return nil, nil, refused(nil, "feed %s stream %s has %d files, over the cap of %d", file.feed, file.target, counts[file.target], limit)
+			if counts[file.target] <= limit || seen[file.target] {
+				continue
 			}
+			seen[file.target] = true
+			stop := refused(nil, "feed %s stream %s has %d files, over the cap of %d", file.feed, file.target, counts[file.target], limit)
+			if mode == collectDry {
+				stops = append(stops, fmt.Sprintf("feed %s: a sync would stop: %s", file.feed, stop.Error()))
+				continue
+			}
+			return nil, nil, nil, localFeedErr(file.feed, stop)
 		}
 	}
-	slices.SortFunc(planned, func(a, b localPlanned) int {
-		return cmp.Or(cmp.Compare(a.order, b.order), strings.Compare(a.rel, b.rel))
-	})
-	return planned, skipped, nil
+	if mode == collectSync {
+		slices.SortFunc(planned, func(a, b localPlanned) int {
+			return cmp.Or(cmp.Compare(a.order, b.order), strings.Compare(a.rel, b.rel))
+		})
+	} else {
+		planned = nil
+	}
+	return planned, reports, stops, nil
 }
 
 func localTargetStream(file localPlanned) string {
@@ -676,10 +915,10 @@ type walkedFile struct {
 	lexical string
 }
 
-func walkFeed(feed, lexicalRoot, resolvedRoot string, exclude []string) ([]walkedFile, bool, int, error) {
+func (k *localFilesKind) walkFeed(feed, lexicalRoot, resolvedRoot string, exclude []string) ([]walkedFile, bool, localLeftOut, error) {
 	var files []walkedFile
 	var marker bool
-	var skipped int
+	var left localLeftOut
 	seen := map[string]struct{}{}
 	var walk func(lexical, rel string) error
 	walk = func(lexical, rel string) error {
@@ -712,9 +951,9 @@ func walkFeed(feed, lexicalRoot, resolvedRoot string, exclude []string) ([]walke
 			}
 			// Names that start with a dot are left out at any depth, and a
 			// dot folder is not listed. The feed-root marker is the exception:
-			// it is read and never imported.
+			// it is opened and never imported or counted.
 			if strings.HasPrefix(name, ".") && !(rel == "" && name == localFilesMarker) {
-				skipped++
+				left.DotName++
 				continue
 			}
 			target, err := filepath.EvalSymlinks(nextLexical)
@@ -722,11 +961,12 @@ func walkFeed(feed, lexicalRoot, resolvedRoot string, exclude []string) ([]walke
 				// The entry is there but its target is not, the usual case
 				// for a link to a path that does not exist in this container.
 				// A link that does resolve to somewhere outside still fails below.
-				skipped++
+				left.NoTarget++
 				continue
 			}
 			target = filepath.Clean(target)
 			if underAny(target, exclude) {
+				left.ExcludedSubfolder++
 				continue
 			}
 			if !withinDir(resolvedRoot, target) {
@@ -737,10 +977,7 @@ func walkFeed(feed, lexicalRoot, resolvedRoot string, exclude []string) ([]walke
 				return refused(nil, "feed %s has a file outside its folder", feed)
 			}
 			if rel == "" && name == localFilesMarker {
-				if _, err := os.ReadFile(nextLexical); err == nil {
-					marker = true
-				}
-				skipped++
+				marker = k.markerPresent(nextLexical)
 				continue
 			}
 			if info.IsDir() {
@@ -750,11 +987,15 @@ func walkFeed(feed, lexicalRoot, resolvedRoot string, exclude []string) ([]walke
 				continue
 			}
 			if !info.Mode().IsRegular() {
-				skipped++
+				left.NotRegular++
 				continue
 			}
 			if !localTextName(name) {
-				skipped++
+				left.OtherType++
+				continue
+			}
+			if info.Size() == 0 {
+				left.Empty++
 				continue
 			}
 			files = append(files, walkedFile{name: name, rel: nextRel, lexical: nextLexical})
@@ -762,9 +1003,24 @@ func walkFeed(feed, lexicalRoot, resolvedRoot string, exclude []string) ([]walke
 		return nil
 	}
 	if err := walk(lexicalRoot, ""); err != nil {
-		return nil, false, 0, err
+		return nil, false, localLeftOut{}, err
 	}
-	return files, marker, skipped, nil
+	return files, marker, left, nil
+}
+
+// markerPresent is true when path is a regular file that can be opened. It
+// opens and closes the handle and reads no bytes.
+func (k *localFilesKind) markerPresent(path string) bool {
+	f, err := k.open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	return true
 }
 
 func localTextName(name string) bool {
@@ -797,52 +1053,60 @@ func underAny(candidate string, roots []string) bool {
 	return false
 }
 
+type publishResult struct {
+	leftOut    bool
+	offered    bool
+	truncated  bool
+}
+
 // publishFile writes one file's row and offers its document. leftOut is a
 // file whose kept text is not UTF-8: it gets no row and no document, and the
 // caller counts it. An only entry (file.required) fails the sync instead.
-func (k *localFilesKind) publishFile(ctx context.Context, file localPlanned, w RowWriter, docs DocumentWriter) (leftOut bool, err error) {
+func (k *localFilesKind) publishFile(ctx context.Context, file localPlanned, w RowWriter, docs DocumentWriter) (publishResult, error) {
 	base, err := k.resolveBase()
 	if err != nil {
-		return false, err
+		return publishResult{}, err
 	}
 	_, resolvedFeed, err := resolveFeed(base, file.feed)
 	if err != nil {
-		return false, err
+		return publishResult{}, err
 	}
 	roots, err := k.excludeRoots(file.feed, filepath.Join(base, file.feed))
 	if err != nil {
-		return false, err
+		return publishResult{}, err
 	}
 	if err := confirmLocal(file.lexical, file.feed, resolvedFeed, roots); err != nil {
-		return false, k.readFailure(ctx, file, err)
+		return publishResult{}, k.readFailure(ctx, file, err)
 	}
-	body, size, sum, at, err := readLocalStable(file.lexical, k.maxBytes())
+	body, size, sum, at, err := k.readLocalStable(file.lexical, k.maxBytes())
 	if err != nil {
-		return false, k.readFailure(ctx, file, err)
+		return publishResult{}, k.readFailure(ctx, file, err)
 	}
 	if err := confirmLocal(file.lexical, file.feed, resolvedFeed, roots); err != nil {
-		return false, k.readFailure(ctx, file, err)
+		return publishResult{}, k.readFailure(ctx, file, err)
 	}
 	if !utf8.Valid(body) {
 		if file.required {
-			return false, k.readFailure(ctx, file, errLocalUTF8)
+			return publishResult{}, k.readFailure(ctx, file, errLocalUTF8)
 		}
-		return true, nil
+		return publishResult{leftOut: true}, nil
 	}
 	title := path.Base(file.rel)
 	version := localFileVersion(sum, at, file.role, title)
 	text := localFileText(file.feed, file.rel, file.role, at, body)
+	truncated := int64(len(text)) > k.maxBytes()
 	if err := w.Write(map[string]any{
 		"id": file.id, "feed": file.feed, "role": file.role, "relative_path": file.rel,
 		"bytes": size, "modified_at": localInstant(at),
 		"content_sha256": hex.EncodeToString(sum[:]), "derived": file.derived,
 	}); err != nil {
-		return false, err
+		return publishResult{}, err
 	}
+	out := publishResult{truncated: truncated, offered: true}
 	if !docs.Want(file.target, file.id, version) {
-		return false, nil
+		return out, nil
 	}
-	return false, docs.Put(ctx, file.target, Document{
+	return out, docs.Put(ctx, file.target, Document{
 		ExternalID: file.id, Version: version, At: at, Title: title, Text: text,
 	})
 }
@@ -892,14 +1156,14 @@ func confirmLocal(lexical, feed, feedResolved string, exclude []string) error {
 // across the read. It hashes the whole file as a stream and keeps at most
 // maxBytes of the body. When the file is longer, the kept part is cut back
 // to the last complete character. The returned size is the file's full size.
-func readLocalStable(path string, maxBytes int64) (body []byte, size int64, sum [32]byte, at time.Time, err error) {
+func (k *localFilesKind) readLocalStable(path string, maxBytes int64) (body []byte, size int64, sum [32]byte, at time.Time, err error) {
 	var last error
 	for attempt := 0; attempt < localFilesReadAttempts; attempt++ {
 		before, err := os.Stat(path)
 		if err != nil {
 			return nil, 0, [32]byte{}, time.Time{}, err
 		}
-		body, size, sum, err = readLocalCapped(path, maxBytes)
+		body, size, sum, err = k.readLocalCapped(path, maxBytes)
 		if err != nil {
 			return nil, 0, [32]byte{}, time.Time{}, err
 		}
@@ -922,8 +1186,8 @@ func readLocalStable(path string, maxBytes int64) (body []byte, size int64, sum 
 // readLocalCapped hashes every byte of path and returns at most maxBytes of
 // its body. A file longer than that is cut back so the kept bytes end on a
 // character boundary.
-func readLocalCapped(path string, maxBytes int64) (kept []byte, size int64, sum [32]byte, err error) {
-	f, err := os.Open(path)
+func (k *localFilesKind) readLocalCapped(path string, maxBytes int64) (kept []byte, size int64, sum [32]byte, err error) {
+	f, err := k.open(path)
 	if err != nil {
 		return nil, 0, [32]byte{}, err
 	}

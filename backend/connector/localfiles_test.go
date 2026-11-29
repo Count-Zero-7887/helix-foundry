@@ -6,11 +6,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -866,8 +870,9 @@ func TestLocalFilesNotUTF8(t *testing.T) {
 	if len(sink.rows) != 2 || got["a-keep.md"] == nil || got["z-keep.md"] == nil || got[badName] != nil || docs.wants != 2 || len(docs.puts) != 2 {
 		t.Fatalf("rows %#v wants %d puts %d", sink.rows, docs.wants, len(docs.puts))
 	}
-	if strings.Contains(buf.String(), badName) || !strings.Contains(buf.String(), "feed=notes") || !strings.Contains(buf.String(), "left_out=1") {
-		t.Fatalf("log = %s", buf.String())
+	logText := buf.String()
+	if strings.Contains(logText, badName) || !strings.Contains(logText, "local files scan") || !strings.Contains(logText, "feed=notes") || !strings.Contains(logText, "left_out=1") || !strings.Contains(logText, "left_out_not_utf8=1") {
+		t.Fatalf("log = %s", logText)
 	}
 
 	buf.Reset()
@@ -1049,5 +1054,588 @@ func TestLocalFilesColumnTypes(t *testing.T) {
 	}
 	if got["bytes"] != "integer" || got["derived"] != "boolean" {
 		t.Fatalf("types %#v", got)
+	}
+}
+
+// --- C4 sync report ---
+
+type openRecorder struct {
+	paths  []string
+	bytes  map[string]*int
+	errFor map[string]error
+	inner  func(string) (LocalFile, error)
+}
+
+type countedFile struct {
+	LocalFile
+	n *int
+}
+
+func (c *countedFile) Read(p []byte) (int, error) {
+	n, err := c.LocalFile.Read(p)
+	if c.n != nil {
+		*c.n += n
+	}
+	return n, err
+}
+
+func (r *openRecorder) open(path string) (LocalFile, error) {
+	r.paths = append(r.paths, path)
+	if err, ok := r.errFor[filepath.Base(path)]; ok {
+		return nil, err
+	}
+	if err, ok := r.errFor[path]; ok {
+		return nil, err
+	}
+	open := r.inner
+	if open == nil {
+		open = func(p string) (LocalFile, error) { return os.Open(p) }
+	}
+	f, err := open(path)
+	if err != nil {
+		return nil, err
+	}
+	if r.bytes == nil {
+		r.bytes = map[string]*int{}
+	}
+	n := new(int)
+	r.bytes[path] = n
+	return &countedFile{LocalFile: f, n: n}, nil
+}
+
+func (r *openRecorder) readBytes(path string) int {
+	if r.bytes == nil || r.bytes[path] == nil {
+		return 0
+	}
+	return *r.bytes[path]
+}
+
+func captureLocalLog(t *testing.T) (context.Context, *bytes.Buffer) {
+	t.Helper()
+	var buf bytes.Buffer
+	ctx := log.Into(context.Background(), slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	return ctx, &buf
+}
+
+func logLines(buf *bytes.Buffer, msg string) []string {
+	var out []string
+	for _, line := range strings.Split(buf.String(), "\n") {
+		if strings.Contains(line, "msg=\""+msg+"\"") || strings.Contains(line, "msg="+msg+" ") || strings.HasSuffix(line, "msg="+msg) {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func logAttr(line, key string) string {
+	re := regexp.MustCompile(`(?:^|\s)` + regexp.QuoteMeta(key) + `=(?:"([^"]*)"|(\S+))`)
+	m := re.FindStringSubmatch(line)
+	if len(m) == 0 {
+		return ""
+	}
+	if m[1] != "" {
+		return m[1]
+	}
+	return m[2]
+}
+
+func syncFilesLogged(t *testing.T, ctx context.Context, k *localFilesKind, settings LocalFilesSettings, docs *localDocs) ([]map[string]any, error) {
+	t.Helper()
+	raw, err := json.Marshal(settings)
+	if err != nil {
+		return nil, err
+	}
+	sink := &rowSink{}
+	docs.reset()
+	_, err = k.SyncPass(ctx, Source{Settings: raw, ConnectorID: "conn-report"}, []Table{{Name: "files"}}, map[string]RowWriter{"files": sink}, docs)
+	return sink.rows, err
+}
+
+func TestLocalFilesReportCounts(t *testing.T) {
+	base := t.TempDir()
+	notes := filepath.Join(base, "notes")
+	writeFileAt(t, filepath.Join(notes, "keep.md"), "keep body\n", time.Time{})
+	writeFileAt(t, filepath.Join(notes, "other.pdf"), "pdf\n", time.Time{})
+	writeFileAt(t, filepath.Join(notes, ".dotfile.md"), "dot\n", time.Time{})
+	writeFileAt(t, filepath.Join(notes, ".dotdir", "a.md"), "a\n", time.Time{})
+	writeFileAt(t, filepath.Join(notes, ".dotdir", "b.md"), "b\n", time.Time{})
+	if err := os.Symlink("no-such-target.md", filepath.Join(notes, "dangling.md")); err != nil {
+		t.Fatal(err)
+	}
+	writeFileAt(t, filepath.Join(notes, "secret", "one.md"), "1\n", time.Time{})
+	writeFileAt(t, filepath.Join(notes, "secret", "two.md"), "2\n", time.Time{})
+	writeFileAt(t, filepath.Join(notes, "secret", "three.md"), "3\n", time.Time{})
+	writeFileAt(t, filepath.Join(notes, "made.md"), "made\n", time.Time{})
+	writeFileAt(t, filepath.Join(notes, "empty.md"), "", time.Time{})
+	if err := os.WriteFile(filepath.Join(notes, "bad.md"), []byte{0x48, 0x65, 0xf6}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const limit = 90
+	longBody := strings.Repeat("x", 40)
+	writeFileAt(t, filepath.Join(notes, "long.md"), longBody, time.Time{})
+	fifo := filepath.Join(notes, "pipe.fifo")
+	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := &openRecorder{}
+	k := &localFilesKind{opts: LocalFilesOptions{
+		SourcesBase: base, MaxPerStream: 1000, MaxBytes: limit,
+		Exclude: map[string][]string{"notes": {"secret"}},
+		Open:    rec.open,
+	}}
+	settings := LocalFilesSettings{
+		Feeds: []LocalFilesFeed{{Name: "notes", Buckets: 1, Roles: []LocalFilesRole{
+			{Role: "notes", Match: "made.md", Derived: true},
+		}}},
+	}
+	ctx, buf := captureLocalLog(t)
+	docs := &localDocs{}
+	rows, err := syncFilesLogged(t, ctx, k, settings, docs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows %#v", rows)
+	}
+	scans := logLines(buf, "local files scan")
+	if len(scans) != 1 {
+		t.Fatalf("scan lines %v\n%s", scans, buf.String())
+	}
+	line := scans[0]
+	want := map[string]string{
+		"candidates": "3", "rows": "2", "offered": "2", "left_out": "9", "truncated": "1",
+		"left_out_dot_name": "2", "left_out_no_target": "1", "left_out_excluded_subfolder": "1",
+		"left_out_not_regular": "1", "left_out_other_type": "1", "left_out_derived_off": "1",
+		"left_out_empty": "1", "left_out_not_utf8": "1",
+	}
+	for key, val := range want {
+		if got := logAttr(line, key); got != val {
+			t.Fatalf("%s=%q want %s\n%s", key, got, val, line)
+		}
+	}
+	for _, reason := range []string{"not_selected"} {
+		if strings.Contains(line, "left_out_"+reason+"=") {
+			t.Fatalf("zero reason present: %s", line)
+		}
+	}
+	for _, name := range []string{"keep.md", "other.pdf", ".dotfile.md", "dangling.md", "empty.md", "bad.md", "made.md", "pipe.fifo", "long.md"} {
+		if strings.Contains(buf.String(), name) {
+			t.Fatalf("log held name %s\n%s", name, buf.String())
+		}
+	}
+}
+
+func TestLocalFilesReportNotSelected(t *testing.T) {
+	base := t.TempDir()
+	notes := filepath.Join(base, "notes")
+	writeFileAt(t, filepath.Join(notes, "keep.md"), "keep\n", time.Time{})
+	writeFileAt(t, filepath.Join(notes, "skip.md"), "skip\n", time.Time{})
+	k := filesKind(base, 1000, nil)
+	settings := LocalFilesSettings{
+		Feeds: []LocalFilesFeed{{Name: "notes", Buckets: 1}},
+		Only:  []LocalFilesOnly{{Feed: "notes", Path: "keep.md"}},
+	}
+	ctx, buf := captureLocalLog(t)
+	docs := &localDocs{}
+	if _, err := syncFilesLogged(t, ctx, k, settings, docs); err != nil {
+		t.Fatal(err)
+	}
+	line := logLines(buf, "local files scan")[0]
+	if logAttr(line, "left_out_not_selected") != "1" || logAttr(line, "candidates") != "1" {
+		t.Fatalf("%s", line)
+	}
+}
+
+func TestLocalFilesReportReasonOrder(t *testing.T) {
+	base := t.TempDir()
+	notes := filepath.Join(base, "notes")
+	writeFileAt(t, filepath.Join(notes, "keep.md"), "keep\n", time.Time{})
+	writeFileAt(t, filepath.Join(notes, ".hidden.md"), "", time.Time{})
+	writeFileAt(t, filepath.Join(notes, "made.md"), "made\n", time.Time{})
+	writeFileAt(t, filepath.Join(notes, "other.md"), "other\n", time.Time{})
+	k := filesKind(base, 1000, nil)
+	settings := LocalFilesSettings{
+		Feeds: []LocalFilesFeed{{Name: "notes", Buckets: 1, Roles: []LocalFilesRole{
+			{Role: "notes", Match: "made.md", Derived: true},
+		}}},
+		Only: []LocalFilesOnly{{Feed: "notes", Path: "keep.md"}},
+	}
+	ctx, buf := captureLocalLog(t)
+	if _, err := syncFilesLogged(t, ctx, k, settings, &localDocs{}); err != nil {
+		t.Fatal(err)
+	}
+	line := logLines(buf, "local files scan")[0]
+	if logAttr(line, "left_out_dot_name") != "1" {
+		t.Fatalf("dot empty counted wrong: %s", line)
+	}
+	if strings.Contains(line, "left_out_empty=") {
+		t.Fatalf("empty took priority: %s", line)
+	}
+	if logAttr(line, "left_out_derived_off") != "1" {
+		t.Fatalf("derived outside only: %s", line)
+	}
+	if logAttr(line, "left_out_not_selected") != "1" {
+		t.Fatalf("other not selected: %s", line)
+	}
+}
+
+func TestLocalFilesReportTruncation(t *testing.T) {
+	base := t.TempDir()
+	notes := filepath.Join(base, "notes")
+	const limit = 80
+	headerish := localFileText("notes", "over.md", "unknown", time.Now().UTC(), nil)
+	overBody := strings.Repeat("y", limit-len(headerish)+1)
+	fitBody := "ok\n"
+	if int64(len(localFileText("notes", "over.md", "unknown", time.Now().UTC(), []byte(overBody)))) <= limit {
+		t.Fatal("over fixture too small")
+	}
+	if int64(len(localFileText("notes", "fit.md", "unknown", time.Now().UTC(), []byte(fitBody)))) > limit {
+		t.Fatal("fit fixture too large")
+	}
+	writeFileAt(t, filepath.Join(notes, "over.md"), overBody, time.Time{})
+	writeFileAt(t, filepath.Join(notes, "fit.md"), fitBody, time.Time{})
+	k := &localFilesKind{opts: LocalFilesOptions{SourcesBase: base, MaxPerStream: 1000, MaxBytes: limit}}
+	ctx, buf := captureLocalLog(t)
+	if _, err := syncFilesLogged(t, ctx, k, notesSettings(), &localDocs{}); err != nil {
+		t.Fatal(err)
+	}
+	line := logLines(buf, "local files scan")[0]
+	if logAttr(line, "truncated") != "1" || logAttr(line, "rows") != "2" {
+		t.Fatalf("%s", line)
+	}
+}
+
+func TestLocalFilesReportRepeatSync(t *testing.T) {
+	base := t.TempDir()
+	writeFileAt(t, filepath.Join(base, "notes", "a.md"), "a\n", time.Time{})
+	writeFileAt(t, filepath.Join(base, "notes", "b.md"), "b\n", time.Time{})
+	if err := os.WriteFile(filepath.Join(base, "notes", "bad.md"), []byte{0xff}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	k := filesKind(base, 1000, nil)
+	docs := &localDocs{}
+	ctx, buf := captureLocalLog(t)
+	if _, err := syncFilesLogged(t, ctx, k, notesSettings(), docs); err != nil {
+		t.Fatal(err)
+	}
+	ctx, buf = captureLocalLog(t)
+	rows, err := syncFilesLogged(t, ctx, k, notesSettings(), docs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := logLines(buf, "local files scan")[0]
+	if logAttr(line, "candidates") != "3" || logAttr(line, "rows") != "2" || logAttr(line, "offered") != "2" {
+		t.Fatalf("%s", line)
+	}
+	if len(rows) != 2 || len(docs.puts) != 0 {
+		t.Fatalf("rows %d puts %d", len(rows), len(docs.puts))
+	}
+}
+
+func TestLocalFilesReportStreams(t *testing.T) {
+	base := t.TempDir()
+	notes := filepath.Join(base, "notes")
+	writeFileAt(t, filepath.Join(notes, "a.md"), "a\n", time.Time{})
+	k := filesKind(base, 1000, nil)
+	ctx, buf := captureLocalLog(t)
+	if _, err := syncFilesLogged(t, ctx, k, notesSettings(), &localDocs{}); err != nil {
+		t.Fatal(err)
+	}
+	streams := logLines(buf, "local files stream")
+	if len(streams) != 1 || logAttr(streams[0], "stream") != "notes_text" || logAttr(streams[0], "offered") != "1" || logAttr(streams[0], "cap") != "1000" {
+		t.Fatalf("%v", streams)
+	}
+
+	base2 := t.TempDir()
+	for _, name := range []string{"a.md", "b.md", "c.md", "d.md"} {
+		writeFileAt(t, filepath.Join(base2, "notes", name), name+"\n", time.Time{})
+	}
+	k2 := filesKind(base2, 1000, nil)
+	ctx, buf = captureLocalLog(t)
+	settings := LocalFilesSettings{Feeds: []LocalFilesFeed{{Name: "notes", Buckets: 2}}}
+	if _, err := syncFilesLogged(t, ctx, k2, settings, &localDocs{}); err != nil {
+		t.Fatal(err)
+	}
+	streams = logLines(buf, "local files stream")
+	if len(streams) != 2 {
+		t.Fatalf("%v\n%s", streams, buf.String())
+	}
+	if logAttr(streams[0], "stream") > logAttr(streams[1], "stream") {
+		t.Fatalf("stream order %v", streams)
+	}
+}
+
+func TestLocalFilesReportPassOK(t *testing.T) {
+	base := t.TempDir()
+	writeFileAt(t, filepath.Join(base, "notes", "a.md"), "a\n", time.Time{})
+	k := filesKind(base, 1000, nil)
+	ctx, buf := captureLocalLog(t)
+	if _, err := syncFilesLogged(t, ctx, k, notesSettings(), &localDocs{}); err != nil {
+		t.Fatal(err)
+	}
+	passes := logLines(buf, "local files pass")
+	if len(passes) != 1 || logAttr(passes[0], "complete") != "true" || logAttr(passes[0], "stage") != "done" {
+		t.Fatalf("%v", passes)
+	}
+	attempt := logAttr(passes[0], "attempt")
+	for _, line := range strings.Split(buf.String(), "\n") {
+		if line == "" || !strings.Contains(line, "local files ") {
+			continue
+		}
+		if logAttr(line, "attempt") != attempt {
+			t.Fatalf("attempt mismatch %s", line)
+		}
+	}
+	ctx2, buf2 := captureLocalLog(t)
+	if _, err := syncFilesLogged(t, ctx2, k, notesSettings(), &localDocs{held: map[string]string{}}); err != nil {
+		t.Fatal(err)
+	}
+	attempt2 := logAttr(logLines(buf2, "local files pass")[0], "attempt")
+	if attempt == "" || attempt == attempt2 {
+		t.Fatalf("attempts %q %q", attempt, attempt2)
+	}
+}
+
+func TestLocalFilesReportPassPreflight(t *testing.T) {
+	base := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(base, "notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	k := filesKind(base, 1000, nil)
+	ctx, buf := captureLocalLog(t)
+	_, err := syncFilesLogged(t, ctx, k, notesSettings(), &localDocs{})
+	if err == nil {
+		t.Fatal("expected empty feed failure")
+	}
+	if len(logLines(buf, "local files scan")) != 0 || len(logLines(buf, "local files stream")) != 0 {
+		t.Fatalf("unexpected lines %s", buf.String())
+	}
+	passes := logLines(buf, "local files pass")
+	if len(passes) != 1 || logAttr(passes[0], "complete") != "false" || logAttr(passes[0], "stage") != "preflight" {
+		t.Fatalf("%v", passes)
+	}
+	if logAttr(passes[0], "rows") != "0" || logAttr(passes[0], "offered") != "0" || logAttr(passes[0], "feed") != "notes" {
+		t.Fatalf("%s", passes[0])
+	}
+}
+
+func TestLocalFilesReportPassReadFirst(t *testing.T) {
+	base := t.TempDir()
+	writeFileAt(t, filepath.Join(base, "notes", "a.md"), "a\n", time.Time{})
+	rec := &openRecorder{errFor: map[string]error{"a.md": errors.New("boom")}}
+	k := &localFilesKind{opts: LocalFilesOptions{SourcesBase: base, MaxPerStream: 1000, Open: rec.open}}
+	ctx, buf := captureLocalLog(t)
+	_, err := syncFilesLogged(t, ctx, k, notesSettings(), &localDocs{})
+	if err == nil {
+		t.Fatal("expected read failure")
+	}
+	passes := logLines(buf, "local files pass")
+	if len(passes) != 1 || logAttr(passes[0], "stage") != "read" || logAttr(passes[0], "rows") != "0" || logAttr(passes[0], "offered") != "0" {
+		t.Fatalf("%v", passes)
+	}
+}
+
+func TestLocalFilesReportDryRun(t *testing.T) {
+	base := t.TempDir()
+	notes := filepath.Join(base, "notes")
+	writeFileAt(t, filepath.Join(notes, "keep.md"), "keep\n", time.Time{})
+	writeFileAt(t, filepath.Join(notes, "other.pdf"), "pdf\n", time.Time{})
+	writeFileAt(t, filepath.Join(notes, ".dot.md"), "d\n", time.Time{})
+	writeFileAt(t, filepath.Join(notes, "empty.md"), "", time.Time{})
+	if err := os.WriteFile(filepath.Join(notes, "bad.md"), []byte{0xff}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(notes, ".foundry-source")
+	writeFileAt(t, marker, "marker-bytes-here\n", time.Time{})
+	rec := &openRecorder{}
+	k := &localFilesKind{opts: LocalFilesOptions{SourcesBase: base, MaxPerStream: 1000, Open: rec.open}}
+	raw := localJSON(t, notesSettings())
+	if _, err := k.Prepare(Source{Settings: raw}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := k.Discover(context.Background(), Source{Settings: raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Warnings) != 1 || !strings.Contains(d.Warnings[0], "candidate files") || strings.Contains(d.Warnings[0], "not_utf8") {
+		t.Fatalf("warnings %#v", d.Warnings)
+	}
+	if !strings.Contains(d.Warnings[0], "1 other_type") || !strings.Contains(d.Warnings[0], "1 empty") || !strings.Contains(d.Warnings[0], "1 dot_name") {
+		t.Fatalf("warnings %#v", d.Warnings)
+	}
+	if len(rec.paths) == 0 {
+		t.Fatal("marker was not opened")
+	}
+	for _, p := range rec.paths {
+		if filepath.Base(p) != localFilesMarker {
+			t.Fatalf("opened non-marker %v", rec.paths)
+		}
+	}
+	totalRead := 0
+	for _, p := range rec.paths {
+		totalRead += rec.readBytes(p)
+	}
+	if totalRead != 0 {
+		t.Fatalf("read %d bytes from marker", totalRead)
+	}
+	rec.errFor = map[string]error{"keep.md": errors.New("should not open")}
+	if _, err := k.Discover(context.Background(), Source{Settings: raw}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLocalFilesReportDryRunStops(t *testing.T) {
+	cases := []struct {
+		name  string
+		cap   int
+		setup func(t *testing.T, base string) LocalFilesSettings
+		want  string
+	}{
+		{"empty without allow", 1000, func(t *testing.T, base string) LocalFilesSettings {
+			os.MkdirAll(filepath.Join(base, "notes"), 0o755)
+			return notesSettings()
+		}, "feed notes: a sync would stop: feed notes has no files"},
+		{"empty allow without marker", 1000, func(t *testing.T, base string) LocalFilesSettings {
+			os.MkdirAll(filepath.Join(base, "notes"), 0o755)
+			s := notesSettings()
+			s.AllowEmpty = true
+			return s
+		}, "feed notes: a sync would stop: feed notes has no files and no .foundry-source marker"},
+		{"missing only", 1000, func(t *testing.T, base string) LocalFilesSettings {
+			writeFileAt(t, filepath.Join(base, "notes", "keep.md"), "k\n", time.Time{})
+			s := notesSettings()
+			s.Only = []LocalFilesOnly{{Feed: "notes", Path: "gone.md"}}
+			return s
+		}, "feed notes: a sync would stop: an only file in feed notes was not found"},
+		{"only derived", 1000, func(t *testing.T, base string) LocalFilesSettings {
+			writeFileAt(t, filepath.Join(base, "notes", "made.md"), "m\n", time.Time{})
+			return LocalFilesSettings{
+				Feeds: []LocalFilesFeed{{Name: "notes", Buckets: 1, Roles: []LocalFilesRole{{Role: "n", Match: "made.md", Derived: true}}}},
+				Only:  []LocalFilesOnly{{Feed: "notes", Path: "made.md"}},
+			}
+		}, "feed notes: a sync would stop: an only file in feed notes is not eligible"},
+		{"over cap", 2, func(t *testing.T, base string) LocalFilesSettings {
+			for _, n := range []string{"a.md", "b.md", "c.md"} {
+				writeFileAt(t, filepath.Join(base, "notes", n), n+"\n", time.Time{})
+			}
+			return notesSettings()
+		}, "feed notes: a sync would stop: feed notes stream notes_text has 3 files, over the cap of 2"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			settings := tc.setup(t, base)
+			k := filesKind(base, tc.cap, nil)
+			d, err := k.Discover(context.Background(), Source{Settings: localJSON(t, settings)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, w := range d.Warnings {
+				if w == tc.want {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("warnings %#v want %q", d.Warnings, tc.want)
+			}
+		})
+	}
+}
+
+func TestLocalFilesReportDiscoverForSync(t *testing.T) {
+	base := t.TempDir()
+	writeFileAt(t, filepath.Join(base, "notes", "a.md"), "a\n", time.Time{})
+	k := filesKind(base, 1000, nil)
+	raw := localJSON(t, notesSettings())
+	d, err := k.Discover(context.Background(), Source{Settings: raw, ForSync: true})
+	if err != nil || len(d.Warnings) != 0 {
+		t.Fatalf("Discover = %#v %v", d, err)
+	}
+}
+
+func TestLocalFilesReportMarker(t *testing.T) {
+	t.Run("folder marker", func(t *testing.T) {
+		base := t.TempDir()
+		notes := filepath.Join(base, "notes")
+		if err := os.MkdirAll(filepath.Join(notes, ".foundry-source"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		settings := notesSettings()
+		settings.AllowEmpty = true
+		_, err := syncFilesResult(filesKind(base, 1000, nil), settings, &localDocs{})
+		if err == nil || !strings.Contains(err.Error(), ".foundry-source") {
+			t.Fatal(err)
+		}
+	})
+	t.Run("open refused", func(t *testing.T) {
+		base := t.TempDir()
+		notes := filepath.Join(base, "notes")
+		writeFileAt(t, filepath.Join(notes, ".foundry-source"), "x\n", time.Time{})
+		rec := &openRecorder{errFor: map[string]error{".foundry-source": fs.ErrPermission}}
+		k := &localFilesKind{opts: LocalFilesOptions{SourcesBase: base, MaxPerStream: 1000, Open: rec.open}}
+		settings := notesSettings()
+		settings.AllowEmpty = true
+		_, err := syncFilesResult(k, settings, &localDocs{})
+		if err == nil || !strings.Contains(err.Error(), ".foundry-source") {
+			t.Fatal(err)
+		}
+	})
+	t.Run("large marker unread", func(t *testing.T) {
+		base := t.TempDir()
+		notes := filepath.Join(base, "notes")
+		marker := filepath.Join(notes, ".foundry-source")
+		writeFileAt(t, marker, strings.Repeat("m", 64<<10), time.Time{})
+		rec := &openRecorder{}
+		k := &localFilesKind{opts: LocalFilesOptions{SourcesBase: base, MaxPerStream: 1000, Open: rec.open}}
+		settings := notesSettings()
+		settings.AllowEmpty = true
+		if _, err := syncFilesResult(k, settings, &localDocs{}); err != nil {
+			t.Fatal(err)
+		}
+		if rec.readBytes(marker) != 0 {
+			t.Fatalf("sync read %d", rec.readBytes(marker))
+		}
+		rec2 := &openRecorder{}
+		k.opts.Open = rec2.open
+		if _, err := k.Discover(context.Background(), Source{Settings: localJSON(t, settings)}); err != nil {
+			t.Fatal(err)
+		}
+		if rec2.readBytes(marker) != 0 {
+			t.Fatalf("dry read %d", rec2.readBytes(marker))
+		}
+	})
+}
+
+func TestLocalFilesReportEmptyAfterRead(t *testing.T) {
+	base := t.TempDir()
+	notes := filepath.Join(base, "notes")
+	path := filepath.Join(notes, "only.md")
+	writeFileAt(t, path, "ok\n", time.Time{})
+	k := filesKind(base, 1000, nil)
+	docs := &localDocs{}
+	if _, err := syncFilesResult(k, notesSettings(), docs); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte{0xff, 0xfe}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, buf := captureLocalLog(t)
+	rows, err := syncFilesLogged(t, ctx, k, notesSettings(), docs)
+	if err == nil || !strings.Contains(err.Error(), "has no files") || len(rows) != 0 {
+		t.Fatalf("err %v rows %d", err, len(rows))
+	}
+	pass := logLines(buf, "local files pass")[0]
+	if logAttr(pass, "stage") != "read" || logAttr(pass, "complete") != "false" {
+		t.Fatalf("%s", pass)
+	}
+	writeFileAt(t, filepath.Join(notes, ".foundry-source"), "m\n", time.Time{})
+	settings := notesSettings()
+	settings.AllowEmpty = true
+	docs2 := &localDocs{held: docs.held}
+	rows, err = syncFilesResult(k, settings, docs2)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("allow empty after read err %v rows %d", err, len(rows))
 	}
 }
