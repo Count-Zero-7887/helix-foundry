@@ -1,6 +1,6 @@
 # C2. Bee transcripts, through the Bee command-line tool, off by default
 
-**Status:** for review. Not ready to start: a second reviewer has not seen this brief, and it lists open questions at the end. **Size:** medium. **Targets:** `release-0.1`. **Order:** needs C1 and C6, which are merged.
+**Status:** revised once after review, and waiting for a second look. Not ready to start. **Size:** medium to large. **Targets:** `release-0.1`. **Order:** needs C1 and C6, which are merged. See "What changed in this brief" at the end.
 
 ## Why
 
@@ -16,22 +16,22 @@ Three decisions are made and are not this task's to reopen:
 
 Two parts. Only the first is new.
 
-1. **An exporter**, a small program that runs on the owner's own computer, where `bee` is signed in. It asks `bee` for the conversations and writes one Markdown file for each into a folder.
+1. **An exporter**, a small program that runs on the owner's own computer, where `bee` is signed in. It asks `bee` for the conversations and writes one Markdown file for each into a folder it owns.
 2. **Foundry reads that folder** with the local-files connector that is already merged, through a read-only mount. Nothing in Foundry changes.
 
 Why this way: Bee's data is encrypted for its owner, and the sign-in lives with `bee` on the owner's computer. With an exporter on that computer, Foundry never holds a Bee credential, and one reader with one set of safety checks handles the files.
 
-Not in this task: any change to Foundry's backend, site or connectors; running the exporter on a schedule; Bee's facts, to-dos, daily summaries, journals, photos, locations and suggested links; and any real Bee data.
+Not in this task: any change to Foundry's backend, site or connectors; running the exporter on a schedule; Bee's facts, to-dos, daily summaries, journals, photos, structured locations and suggested links; and any real Bee data.
 
 ## Why not `bee sync`
 
-`bee sync` already writes Markdown files. It is not used, because one conversation file from it mixes the transcript with Bee's AI summaries, a location with coordinates, and suggested links, with no time on each line. That would bring in tool-made text and locations whatever the settings say. The exporter asks for the conversation as JSON and writes only what this brief names.
+`bee sync` already writes Markdown files. It is not used, because one conversation file from it mixes the transcript with Bee's AI summaries, a location with coordinates, and suggested links. That would bring in tool-made text and locations whatever the settings say. The exporter asks for the conversation as JSON and writes only what this brief names.
 
 ## Read first
 
-- The `bee` tool's own README, the parts on `conversations` and on sign-in. This brief was written against `bee` 0.7.1.
+- The `bee` tool's source at its 0.7.1 release, commit `705123de` of `bee-computer/bee-cli`: `sources/resources/conversations/index.ts` for the types of a list answer and of a conversation and for how the tool itself picks a transcription and orders utterances, `sources/resources/conversations/index.test.ts` for two worked answers, and `sources/commands/status/index.ts` and `sources/commands/version/index.ts` for what those two print.
 - `agent-host/`: how a small TypeScript program with no runtime dependencies sits in this repository, with its own `package.json`, lock file, `tsconfig.json`, tests on `node --test`, and a stand-in for the outside program it drives (`agent-host/test/fake-codex.mjs`).
-- `plans/tasks/C1-local-files-connector.md`: what the connector takes, how a file's name and modification time become a document's title and time, and the cap on files per stream.
+- `plans/tasks/C1-local-files-connector.md`: what the connector takes, how a file's path and modification time become a document's identity and time, how role rules pick a stream, and the cap on files in a stream.
 - `local/README.md`, "Source mounts (local files)".
 
 ## The switch
@@ -40,7 +40,9 @@ The exporter's settings file has `enabled`. It is `false` unless the file says `
 
 While it is off, `run` and `check` print `Bee export is off.` and exit 0. They start no program, not even `bee version`, and they write, change and remove nothing.
 
-Foundry has no switch of its own to add: it reads a Bee folder only when an operator mounts one and makes a connector for it. Both are off until someone does them.
+Off pauses collection. It does not take anything back: files already exported stay where they are, and so does whatever Foundry has imported from them. Taking those back is the owner's own step, and the README says how.
+
+Foundry has no switch of its own to add: it reads a Bee folder only when an operator mounts one and makes a connector for it.
 
 ## Settings
 
@@ -49,67 +51,143 @@ One JSON file, named with `--config`. Unknown fields are refused.
 ```json
 {
   "enabled": false,
-  "out": "/made-up/path/sources/bee",
+  "out": "/made-up/path/bee-export",
   "since": "2026-01-01",
   "summaries": false,
-  "states": ["processed"],
-  "bee": "bee"
+  "states": ["COMPLETED"],
+  "bee": "bee",
+  "allow_proxy": false,
+  "group_read": false
 }
 ```
 
-- `out`: an absolute path. The folder the exporter owns. Its parent must exist; the exporter makes `out` itself.
-- `since`: a date, required, with no default. Conversations that started before it are left alone and never written. The owner chooses how far back to go.
+- `out`: an absolute path, required. The folder the exporter owns. See "The folder".
+- `since`: a date, required, with no default. A conversation that started before the first instant of that date in UTC is not this export's.
 - `summaries`: whether Bee's AI summaries are also written. Off unless `true`.
-- `states`: the conversation states that count as finished. A conversation in any other state is skipped this run and counted.
+- `states`: the conversation states that count as finished. `COMPLETED` is the one the tool's own tests use.
 - `bee`: the program to run. A name on `PATH` or an absolute path.
+- `allow_proxy`: `bee` can be set up to reach Bee through a proxy, and that setup wins over its own sign-in. Unless this is `true`, the exporter stops when `bee status` reports a proxy.
+- `group_read`: see "The folder".
 
 ## The commands the exporter may run
 
 Exactly these, and no other. `bee` is started directly, with its arguments as a list, never through a shell.
 
-- `bee version`
+- `bee version --json`
 - `bee status`
-- `bee conversations list --limit <n> --json`, with `--cursor <cursor>` on later pages
+- `bee conversations list --limit 20 --json`, with `--cursor <cursor>` on later pages
 - `bee conversations get <id> --json`
 
-An `<id>` is digits only. A `<cursor>` is whatever `bee` returned, passed as one argument.
+An `<id>` is a whole number above zero. A `<cursor>` is whatever `bee` returned, passed as one argument.
 
-If `bee status` does not say the tool is signed in, the exporter stops and says to run `bee login`. It never starts a sign-in, and it never reads, copies or prints anything from where `bee` keeps its sign-in.
+**The version.** `bee version --json` prints `{"name": …, "version": …}`. Older than 0.7.1, or unreadable: stop.
 
-If `bee version` is older than 0.7.1 or cannot be read, the exporter stops and says so.
+**The account.** `bee status` exits 0 whether or not the tool is signed in. Signed out, it prints `Not logged in.`. Signed in, it prints the API it talks to, a masked token, and `Verified as <name> (id <n>).`. Through a proxy it prints `Connected via proxy:` and the same `Verified` line.
 
-## What a run does
+- Read that output inside the program and keep two things: the account's id and the API's address. Never print, log or store the rest. The name and the masked token go nowhere.
+- `Not logged in.`: stop and say to run `bee login`. The exporter never starts a sign-in, and never reads, copies or prints anything from where `bee` keeps its sign-in.
+- A proxy, with `allow_proxy` off: stop and say so.
+- Anything else it cannot read as one of these: stop. The account is unverified.
 
-1. Take a lock in `out`, so two runs cannot overlap.
-2. List every conversation, a page at a time, until `bee` returns no further cursor.
-3. Keep those that started on or after `since` and are in one of `states`.
-4. For each kept conversation that is new, or whose `updated_at` differs from what the last run recorded, or whose file is missing: get it, render it, and write its file.
-5. If, and only if, the listing was complete: remove the files of conversations that are no longer listed.
-6. Record the run in the state file.
+## The account an export belongs to
 
-A listing is complete when every page was read and parsed. If a page fails, a time limit passes, or the page budget runs out, the run still writes what it has, removes nothing, and exits with an error.
+The first run that writes records the account's id and the API's address in the state. Every later run and every `check` compares them first.
 
-**A guard on removals.** If a complete listing would remove more than half of the files the exporter has written, and more than five, it removes none, says how many, and exits with an error. `--confirm-removals` on the command line lets that one run go ahead.
+If they differ, or the account cannot be verified, the exporter stops before it lists anything. It writes, changes and removes nothing. `--confirm-removals` does not change that. A different account's conversations can carry the same ids, so nothing may be matched across accounts.
 
-**Limits.** Each `bee` call has a time limit. A run reads at most a set number of pages and gets at most a set number of conversations. Reaching either makes the run incomplete, as above. Pick the numbers and name them in the README.
+## What `bee` returns
 
-## The files
+From the tool's source at 0.7.1. Read only these fields, and ignore the others.
+
+A list answer: `conversations`, an array, and `next_cursor`, a string or null. Each entry: `id`, a number; `start_time`, a number of milliseconds since 1970; `end_time`, the same or null; `state`, a string. **An entry has no revision field.** It has `summary`, which this task never reads from the list.
+
+A `get` answer wraps the conversation: `{"conversation": {…}}`. Inside: `id`, `start_time`, `end_time` or null, `state`, `updated_at`, `summary` and `short_summary`, each a string or null, and `transcriptions`, an array. A transcription has `id`, `realtime`, a boolean, and `utterances`. An utterance has `id`, `text`, `speaker`, and `spoken_at` and `start`, each a number of milliseconds or null. The conversation also carries `suggested_links` and `primary_location`, which this task never reads.
+
+- If a field this brief needs is missing or has the wrong type, that answer is refused. Say which field, write nothing from it, and count the run as failed. Do not guess.
+- The `id` inside a `get` answer must equal the id that was asked for. If not, refuse it the same way.
+- Keep every field name in one place in the code.
+
+Nobody has checked these against a real answer. That is the reviewer's to do, with the owner's leave.
+
+## A pass, and what a run does
+
+The list gives no way to tell that a transcript was edited. So every eligible conversation has to be fetched again to be checked, and a long history cannot always be checked in one run. A **pass** is one full check of every eligible conversation, and it may take several runs.
+
+A run:
+
+1. Read the settings and the state. Verify the version and the account.
+2. Take the lock. Finish or undo whatever an interrupted run left, see "Interrupted runs".
+3. List every conversation, a page at a time, until `next_cursor` is null. A cursor seen twice ends the listing as failed.
+4. From the listing, the **eligible** conversations are those that started on or after `since` and whose state is in `states`. Count the others by reason, and count each state that is not in `states` by its name.
+5. Fetch eligible conversations not yet checked in this pass, oldest check first, until they are all checked or the run's budget for fetches is spent. For each: render it, and compare with what is on disk, see "What is written for a conversation".
+6. If every eligible conversation is now checked in this pass, the pass is complete. Only then, and only if nothing failed in this run and the listing was complete, apply withdrawals, see "Taking files back".
+7. Save the state. Release the lock. Print the counts.
+
+How a run ends:
+
+- **Complete**: the pass finished in this run. Exit 0.
+- **Partial**: the budget ran out with nothing failed. Progress is saved, nothing is taken back, and the next run carries on. Exit 0, and say how many conversations are still to check.
+- **Failed**: a page or a fetch failed or timed out, an answer was refused, or a cursor repeated. What was already checked and written stays saved. Nothing is taken back. Exit non-zero.
+
+**Budgets.** Each `bee` call has a time limit. A run reads at most a set number of pages and makes at most a set number of fetches. Reaching the page limit is a failure, since the listing is then not complete. Reaching the fetch limit makes the run partial. Pick the numbers, make them settings with those defaults, and name them in the README. A history larger than the fetch limit must still finish its pass over several runs: test 9 holds that.
+
+## What is written for a conversation
+
+For each fetched conversation, work out what should exist:
+
+- **a transcript file**, if the chosen transcription has at least one utterance
+- **a summary file**, if `summaries` is on and Bee gave a summary or a short summary
+
+Then make the folder match, for that conversation: write what is missing, rewrite what differs in content or in time, leave alone what is the same, and mark for taking back what should no longer exist. A summary and a transcript are decided separately, so turning `summaries` on fills in summaries for conversations already exported, and a conversation that lost its last utterance or its summary has that file marked.
+
+A file whose content and time are already right is not written again, and its time is not touched.
+
+## Taking files back
+
+A file is taken back only at the end of a complete pass, in a run where nothing failed, for the verified account. These are the reasons, and they are counted apart:
+
+- **gone at Bee**: the conversation is no longer in a complete listing
+- **out of scope**: it is listed, and `since` or `states` no longer takes it
+- **no longer wanted**: a summary while `summaries` is off, or a file whose conversation no longer has that content
+
+Two guards, both counted in conversations, not files, so that turning summaries on or off cannot move them:
+
+- If taking back would leave no exported conversation at all where there was at least one, nothing is taken back. This holds for one conversation as for a thousand.
+- If taking back would remove more than half of the exported conversations, and more than five, nothing is taken back.
+
+In both cases the run says how many conversations and how many files were held, and exits non-zero. `--confirm-removals` on the command line lets that one run go ahead. It never overrides a changed account, a failed run or an incomplete pass.
+
+`check` shows all of this before anything happens: for each reason, the conversations and the files that a run would take back, and whether a guard would hold them.
+
+## The folder
 
 ```text
 <out>/
-  .foundry-source              a marker: this folder is the real source, even when empty
-  .bee-export-state.json       what the exporter wrote, and each conversation's updated_at
-  .bee-export.lock             only while a run is going
-  transcripts/2026/01/2026-01-15T0900Z-c123.md
-  summaries/2026/01/2026-01-15T0900Z-c123.summary.md    only with "summaries": true
+  state.json                    what the exporter wrote, the account, and the pass in progress
+  lock                          only while a run is going
+  transcripts/2026/01/2026-01-15T090000Z-c123.md
+  summaries/2026/01/2026-01-15T090000Z-c123.summary.md    only with "summaries": true
 ```
 
-- A file's name comes from the conversation's start time in UTC and its id. Once written, a conversation keeps its path: the state file remembers it, even if a later answer from `bee` gives a different start time. The connector makes a document's identity from its path, so a path that moved would be a new document.
-- A file's modification time is set to the conversation's end time. The connector uses it as the document's time.
-- Writes are atomic: a temporary file with a dot name in the same folder, its time set, then a rename.
-- A file whose rendered content and time are unchanged is not written again.
-- The exporter writes, changes and removes only paths its state file lists. If a path it wants is taken by a file it does not know, it stops with an error.
-- The three dot files are left out by the connector, which leaves out every name that starts with a dot. The marker is the one the connector looks for.
+- **Two trees, on purpose.** Only `<out>/transcripts` is meant to be mounted into Foundry. Summaries live beside it, not under it. So turning `summaries` on in the exporter cannot, by itself, put a summary in front of the connector.
+- **Ownership.** `out` must be a real folder, not a link. If it does not exist, the exporter makes it, and its parent must exist. If it exists and has no `state.json`, it must be empty, or the exporter stops: it does not adopt a folder with someone else's files in it. If `state.json` is there and cannot be read as the exporter's own, the exporter stops and touches nothing.
+- **Only its own paths.** The exporter writes, rewrites and removes only paths its state lists, all under `out`. Before each one it checks that no part of the path under `out` is a link. If a path it wants is taken by a file it does not know, it stops and leaves that file as it was.
+- **Who can read it.** These are plain-text copies of private speech. Folders are made for the owner alone and files likewise, mode 700 and 600. With `group_read` on, the two trees are made 750 and 640 so that a reader running as another user in the owner's group can read them. `state.json` and `lock` are always the owner's alone.
+- **Names.** A file's name comes from the conversation's start time in UTC and its id. Once written, a conversation keeps its paths: the state remembers them, even if a later answer gives a different start time. The connector makes a document's identity from its path, so a path that moved would be a new document.
+- **Times.** A transcript's modification time is the conversation's end time. If Bee gives no end time, it is the time of the last utterance that has one, and failing that the start time. A summary file gets the same time as its transcript would.
+- **Writes are atomic**: a temporary file in the same folder, its mode and time set, then a rename.
+- The exporter does not write `.foundry-source`. That marker tells the connector an empty folder is real, and placing it is the operator's choice.
+
+## Interrupted runs
+
+A run can die between any two steps. Whatever it leaves, the next run must end in a correct folder and a correct state, without treating its own half-finished work as a stranger's file.
+
+- Before a file is renamed into place or removed, the state records that intent. After, the state records that it is done. State is saved by writing a temporary file and renaming it.
+- At the start of a run, each recorded intent is settled by looking at the disk: finished if the file is as intended, redone if not.
+- A leftover temporary file of the exporter's own is removed.
+- The lock holds the process id and when it was taken. A lock whose process is gone is taken over, and the run says so. A lock whose process is alive makes a second `run` exit non-zero without starting `bee`.
+
+`check` takes no lock and writes nothing at all: no file, no state, no lock. If a run holds the lock, `check` says a run is going and exits non-zero without counts, since they could not be trusted.
 
 ## A transcript file
 
@@ -120,48 +198,63 @@ Started: 2026-01-15T09:00:00Z
 Ended: 2026-01-15T09:30:00Z
 Recorded by a wearable microphone and transcribed by a machine. Speaker labels and names can be wrong.
 
-[09:00:05] Speaker 1: Hello, how are you?
-[09:00:09] Speaker 2: I'm doing well, thanks.
+[2026-01-15 09:00:05Z] Speaker 1: Hello, how are you?
+[2026-01-15 09:00:09Z] Speaker 2: I'm doing well, thanks.
 ```
 
-- One line for each utterance, in time order: the time of day in UTC, the speaker as `bee` gives it, and the text. A missing speaker is written `Unknown speaker`. A missing time is written `[--:--:--]`, and the line keeps its place in the order `bee` gave.
-- A conversation can hold more than one transcription. Use those marked not realtime. If there are none, use the realtime ones. Join them in the order of their first utterance.
-- A line break inside an utterance becomes a space, so one utterance is always one line.
-- A conversation with no utterance at all gets no file and is counted.
-- Nothing else from the conversation goes in: no summary, no location, no link, no device type.
+- **One transcription.** Bee's own formatter shows one transcription for a conversation, and joining several can repeat the same speech. Take the first transcription, in the order `bee` gave, that is not realtime and has an utterance. If there is none, take the first realtime one that has an utterance. If none has an utterance, there is no transcript file.
+- **Count what was not taken.** A conversation with an utterance in any transcription other than the chosen one is counted, so the owner can see how much of a pilot this choice affects.
+- **Order.** By time, where an utterance's time is `spoken_at`, or `start` when `spoken_at` is null. Both are milliseconds since 1970. Utterances with the same time, or with no time, keep the order `bee` gave: one with no time stays right after the utterance it followed.
+- **A line.** The date and time in UTC in the form shown, the speaker, and the text. The full date is on every line, so a conversation that runs past midnight needs nothing special. A missing time is written `[no time]`. An empty speaker is written `Unknown speaker`. A line break inside an utterance becomes a space. An utterance whose text is empty after trimming is left out.
+- **The `Ended` line.** When Bee gives no end time it reads `Ended: not given by Bee. The file's time is that of the last utterance.`, or `… is the start time.`, as the case is.
+- Nothing else from the conversation goes in: no summary, no structured location, no suggested link, no device type. What people said is kept as said, and may itself hold an address or a link.
 
 ## A summary file
 
-Only with `"summaries": true`. It holds the heading, the two time lines, the line `Summary written by Bee's AI, not by a person.`, then Bee's short summary and its summary. The name ends in `.summary.md`, so a connector rule can mark it tool-made:
+Only with `"summaries": true`. It holds the heading, the two time lines, the line `Summary written by Bee's AI, not by a person.`, then Bee's short summary and its summary, whichever exist.
+
+## Setting up Foundry
+
+This is what the README section tells the operator, and what the reviewer's live check uses.
+
+Mount `<out>/transcripts`, read-only, as the feed `bee`. Then one local-files connector:
 
 ```json
-{ "role": "summary", "match": "*.summary.md", "derived": true }
+{
+  "feeds": [
+    {
+      "name": "bee",
+      "buckets": 1,
+      "roles": [
+        {
+          "role": "summary",
+          "match": "*.summary.md",
+          "stream": "summaries",
+          "derived": true
+        },
+        { "role": "transcript", "match": "*.md", "stream": "transcripts" }
+      ]
+    }
+  ]
+}
 ```
 
-With `include_derived` off in the connector, which is its default, these files are left out even if they exist.
-
-## What `bee` returns
-
-The stand-in in the tests models the shape the tool's README documents: a conversation has `id`, `start_time`, `end_time`, `state`, `created_at`, `updated_at`, `short_summary`, `summary`, and `transcriptions`, each with `id`, `realtime` and `utterances`, each with `speaker`, `text` and its times. A list answer has the conversations and `next_cursor`.
-
-Nobody has checked that shape against a real answer. So:
-
-- Read only the fields named here, and ignore others.
-- If a field this brief needs is missing or has the wrong type, in the list or in one conversation, stop that run as incomplete and say which field. Do not guess and do not write a partial file.
-- Keep every field name in one place in the code, so a correction after the first real check is one change.
+- The transcripts land in the stream `bee_transcripts`.
+- The summary rule comes first, because the first rule that fits a file's name wins and `*.md` fits a summary's name too. It is there even though no summary is under the mount: if summaries are ever mounted, they are tool-made from the first sync.
+- `include_derived` stays off, which is its default, and `allow_empty` stays off.
+- To bring summaries in, three things are needed, each a separate choice: `summaries` on in the exporter; a second read-only mount, of `<out>/summaries`, as a feed of its own named `bee_ai`; and a second connector for that feed, with `include_derived` on and the one rule `{ "role": "summary", "match": "*.md", "stream": "summaries", "derived": true }`. They then land in `bee_ai_summaries`. The transcripts' connector is not touched. A feed of its own is used, and not a mount inside the `bee` feed, so that nothing has to be created inside the tree the exporter owns.
+- A stream holds at most 1,000 files, and a stream named by a rule is not split into buckets. A history longer than that needs a later `since`, or rules without `stream` and more buckets.
 
 ## What may be printed and logged
 
-Counts, conversation ids, dates and file paths under `out`. Never an utterance, a speaker's name, a summary, or anything `bee` printed. When `bee` fails, report its exit code and which of the four commands it was, and nothing of its output.
+Counts, conversation ids, dates, state names, and file paths under `out`. Never an utterance, a speaker's name, a summary, the account's name or id, a token in any form, or anything `bee` printed. When `bee` fails, report its exit code and which of the four commands it was, and nothing of its output.
 
-At the end, one line of counts: listed, kept, skipped for state, skipped for no utterance, written, unchanged, removed, and whether the listing was complete.
+At the end, one block of counts: listed; eligible; skipped before `since`; skipped for state, by state name; fetched; transcripts written, rewritten and unchanged; summaries the same three; conversations with no utterance; conversations with speech in a transcription that was not taken; taken back, by reason, in conversations and in files; held by a guard; still to check; and how the run ended.
 
 ## The two commands
 
-- `run --config <file>`: as above.
-- `check --config <file>`: the same listing and the same decisions, and writes nothing, not even the state file or the lock. It prints the counts a run would have produced.
-
-Both exit 0 when they did what they should, and non-zero when the run was incomplete, refused, or failed.
+- `run --config <file>`, with `--confirm-removals` when wanted.
+- `check --config <file>`: the same verification, listing, fetches and decisions, and no write of any kind. It prints the counts a run would have produced, and what a run would take back.
 
 ## Files you may change
 
@@ -176,33 +269,71 @@ TypeScript on Node 24 or newer, with no runtime dependency, as `agent-host` is.
 
 ## The README section
 
-In `local/README.md`, short, in the manner of the sections beside it: what this is and that it is off; how to turn it on, which is the settings file, a first `check`, a `run`, a mount of `out` as the feed `bee`, and a local-files connector for that feed with enough buckets; that the connector caps a stream at 1,000 files and a feed at 8 buckets; what is never exported; and that scheduling is not included.
+In `local/README.md`, short, in the manner of the sections beside it: what this is and that it is off; how to turn it on, which is the settings file, a first `check`, a `run`, the mount and the connector from "Setting up Foundry"; the budgets and what a partial run means; what is never exported; that off pauses and does not take back, and how to take back, which is to remove the connector in Foundry and delete `out`; and that scheduling is not included.
 
 ## Tests
 
-All against a stand-in `bee` in `bee-export/test`, driven by made-up conversations with made-up speakers and words. Each must fail without your change.
+All against a stand-in `bee` in `bee-export/test`, driven by made-up conversations with made-up speakers and words, in the shapes under "What `bee` returns". The stand-in records every start with its arguments. Each test must fail without your change.
 
-1. Off. With `enabled` false, and again with the field missing: `run` and `check` print the off line, exit 0, start no program and leave an empty folder empty. The stand-in records every start, and records none.
-2. A first run on three conversations writes three transcript files, the marker and the state file. Each file's content is exactly as this brief lays out, and its modification time is the conversation's end time.
-3. A second run with nothing changed starts no `get`, writes nothing, and leaves every file's content and time as they were.
-4. A revised transcript: one conversation's `updated_at` and text change. One `get`, one file rewritten, the same path.
-5. A changed start time on a later answer: the file keeps its first path.
-6. A conversation that is gone from a complete listing: its file is removed. One whose listing fails on the second page: nothing is removed, the run exits non-zero, and the files from the first page are written.
-7. The removal guard: ten files written, then a complete listing with three conversations. Nothing is removed and the run exits non-zero. With `--confirm-removals`, seven are removed.
-8. `since`: a conversation that started the day before is never fetched and never written.
-9. States: a conversation in a state not listed is skipped and counted, and is written on a later run once its state is listed.
-10. Rendering: a missing speaker, a missing time, an utterance with a line break, two transcriptions of which one is realtime, and only realtime ones. A conversation with no utterance gets no file.
-11. Summaries: with `summaries` false no summary file exists, and a summary text made distinctive in the stand-in appears in no file. With it true, the summary file exists under `summaries/` and the transcript file still holds no summary text.
-12. Never exported: a location and a link made distinctive in the stand-in appear in no file, with summaries on or off.
-13. The four commands only. The stand-in refuses and records anything else. Across every test in the suite, nothing else is started. One test passes a conversation id that is not digits, and the exporter refuses it before starting anything.
-14. Not signed in: `bee status` says so. The exporter stops, names `bee login`, starts no `login`, and writes nothing.
-15. An old or unreadable version: the exporter stops and writes nothing.
-16. A wrong shape: a conversation with no `transcriptions` field, and a list answer with no cursor field. The run is incomplete, names the field, writes no file for that conversation and removes nothing.
-17. Privacy: with distinctive speakers, words and summaries in the stand-in, and a stand-in that prints a distinctive line on its error output and fails, nothing the exporter prints holds any of them.
-18. A path taken by an unknown file: the exporter stops and leaves that file as it was.
-19. Two runs at once: the second sees the lock and exits non-zero without starting `bee`. A lock left by a run that died is cleared in a way the README describes.
-20. `check` on the fixtures of test 2 prints the counts that run produced, and writes nothing.
-21. Settings: an unknown field, a relative `out`, a missing `since` and a `since` that is not a date are each refused, with the switch on.
+The switch and the commands:
+
+1. Off. With `enabled` false, and again with the field missing: `run` and `check` print the off line, exit 0, start no program and leave an empty folder empty. Then with an export already there: turning it off starts no program and leaves every file as it was.
+2. The four commands only. The stand-in refuses anything else. Across every test in the suite, nothing else is started, and `list` is always asked for 20.
+3. Signed out: `bee status` prints `Not logged in.` and exits 0. The exporter stops, names `bee login`, starts no `login`, and writes nothing.
+4. A proxy: `bee status` reports one. With `allow_proxy` off the exporter stops. With it on, it goes ahead.
+5. An old version, and a version answer that cannot be read: the exporter stops and writes nothing.
+
+A first run and a repeat:
+
+6. A first run on three conversations writes three transcript files and the state. Each file's content is exactly as this brief lays out, its time is the conversation's end time, and its mode is 600 in folders of mode 700. With `group_read` on, 640 and 750, and the state still 600.
+7. A second run with nothing changed fetches each of the three again, writes nothing, and leaves every file's content and time as they were.
+8. An edit behind an unchanged list entry: one conversation's `get` answer has new text and a new `updated_at`, and its list entry is the same as before. Its file is rewritten at the same path. The other two are untouched.
+9. A budget smaller than the history: seven eligible conversations and a fetch limit of three. Three runs. The first two end partial, exit 0, and take nothing back. The third completes the pass. Each conversation was fetched once in the pass, and all seven files are right.
+
+What `bee` returns:
+
+10. A list entry with a null end time and no revision field is taken. Its transcript's time is the last utterance's time, and the `Ended` line says so. With no utterance times either, the start time, and the line says that.
+11. A `get` answer whose inner id is not the one asked for is refused: no file, the run fails, nothing is taken back.
+12. A wrong shape: a `get` answer with no `transcriptions`, a list answer with no `conversations`, and a list entry whose id is not a number. Each is refused by name. For the bad id, no `get` is started for it.
+13. A cursor that comes back a second time ends the listing as failed. A page that fails on the second page: the first page's conversations may be fetched and written, nothing is taken back, and the run exits non-zero.
+14. States: a conversation in a state not in `states` is skipped and counted under its state's name, and is written on a later run once it is `COMPLETED`.
+15. `since`: a conversation that started the instant before the date is never fetched. One that started at its first instant is.
+
+Rendering:
+
+16. Two final transcriptions that hold the same speech: one is taken, each utterance appears once, and the conversation is counted as having speech in a transcription not taken.
+17. A final transcription with no utterance beside a realtime one with some: the realtime one is taken. No transcription with an utterance: no file, counted.
+18. A missing speaker, a missing `spoken_at` with a `start`, both missing, two utterances with the same time, an utterance with a line break, and one with only spaces. The order and the lines are exactly as this brief says.
+19. A conversation that starts before midnight UTC and ends after: every line carries the right date.
+
+Summaries, and what is never exported:
+
+20. With `summaries` off no summary file exists, and a summary text made distinctive in the stand-in appears in no file. With it on, the summary is under `summaries/`, nothing is under `transcripts/` but transcripts, and no transcript holds summary text.
+21. Turning `summaries` on over an existing export fills in a summary for each conversation without any change at Bee. Turning it off again takes them back at the end of a complete pass, and leaves every transcript as it was.
+22. A structured location and a suggested link made distinctive in the stand-in appear in no file, with summaries on or off.
+
+Taking back, and the guards:
+
+23. One of four conversations is gone from a complete listing: its file is taken back, and counted as gone at Bee.
+24. A later `since` that leaves out one of four: taken back, counted as out of scope, and `check` showed it first.
+25. A conversation revised to have no utterance: its transcript is taken back. One that lost its summary: its summary file is, and its transcript stays.
+26. To nothing: one exported conversation and an empty complete listing. Nothing is taken back and the run exits non-zero. The same with five. With `--confirm-removals`, they go.
+27. The bulk guard: ten exported, a complete listing with three. Nothing is taken back. With `--confirm-removals`, seven go. Then with summaries on, twenty files for the same ten conversations: the guard decides the same way.
+28. A different account that returns the same ids: the exporter stops before listing, and every file is as it was. The same with `--confirm-removals`. The same when the account cannot be verified.
+29. `check` on the fixtures of tests 23 to 27 prints the conversations and files a run would take back, by reason, and what a guard would hold. After each `check` the folder and the state are byte for byte what they were.
+
+Ownership and interruption:
+
+30. A first run on a folder that is not empty and has no state: the exporter stops, and the file that was there is as it was.
+31. A path taken by an unknown file: the exporter stops and leaves that file as it was. A damaged state file: the exporter stops, and an unrelated file placed beside it is as it was.
+32. A link inside `out` on the way to a path the exporter would write or remove: it refuses, and nothing outside `out` is written or removed.
+33. A run killed after a file was renamed into place and before the state said so: the next run finishes cleanly and does not call that file a stranger's. A run killed before the rename: the next run writes the file. A run killed between two removals: the next run finishes them, under the same guards.
+34. Two runs at once: the second exits non-zero without starting `bee`. A lock whose process is gone is taken over. `check` during a run says a run is going, exits non-zero and prints no counts.
+
+Privacy and settings:
+
+35. With distinctive speakers, words, summaries, an account name and a masked token in the stand-in's answers, and a stand-in that prints a distinctive line on its error output and fails: nothing the exporter prints, and nothing in the state, holds the words, the speakers, the summaries, the name, the token, or that line.
+36. Settings: an unknown field, a relative `out`, an `out` that is a link, a missing `since` and a `since` that is not a date are each refused, with the switch on.
 
 ## Rules
 
@@ -214,42 +345,51 @@ All against a stand-in `bee` in `bee-export/test`, driven by made-up conversatio
 
 ## Gates
 
-Run them before and after, and report the results as they are:
+- root, before and after: `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm lint`, `pnpm test`
+- `bee-export/`, once it exists: `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm test`
 
-- root: `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm lint`, `pnpm test`
-- `bee-export/`: `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm test`
-
-Baseline at the root, measured on `release-0.1` at `f9304015` with the Docker Compose command installed: `pnpm typecheck` and `pnpm lint` pass, and `pnpm test` gives 4,535 passes. Run `pnpm lint` last, after your final edit.
+Report the results as they are. Baseline at the root, measured on `release-0.1` at `f9304015` with the Docker Compose command installed: `pnpm typecheck` and `pnpm lint` pass, and `pnpm test` gives 4,535 passes. Run `pnpm lint` last, after your final edit.
 
 ## Still to be checked by a reviewer
 
 These need the real tool, real data or a running stack, and are not yours to do:
 
-- with the owner's leave: the names and types of the fields in a real list answer and a real conversation, read without printing any content, against the shape this brief assumes
-- what the real `bee version` and `bee status` print, signed in, so the exporter's reading of them is right. Neither returns any conversation
-- with the owner's leave: one real `check`, then one real `run` into a throwaway folder, and that the printed output holds no content
-- on a made-up export folder mounted into a stack built from this branch: a local-files connector imports the transcripts, each document's time is its conversation's end time, a second sync stores nothing again, and the dot files are counted as left out and never imported
-- with `summaries` on and the connector's `include_derived` off: the summary files are left out
+- with the owner's leave: what the real `bee version --json` and `bee status` print, and the names and types of the fields in a real list answer and a real conversation, read without printing any content, against "What `bee` returns"
+- with the owner's leave: one real `check`, then one real `run` into a throwaway folder, and that what it prints holds no content
+- on the exporter's own made-up output, mounted read-only into a stack built from this branch, with the connector from "Setting up Foundry": one row and one document for each transcript, in `bee_transcripts`; a document's time is the conversation's end time, or the fallback this brief names; an edited transcript keeps its document's identity; a second sync stores nothing again; a transcript taken back by the exporter is withdrawn at the next full read; and the connector can read files of the modes the exporter made
+- with `summaries` on in the exporter and nothing else changed: no summary reaches Foundry. With the second mount and a connector for `bee_ai` whose `include_derived` is off: the summaries are counted as left out. With all three in place: they land in `bee_ai_summaries`, and none in `bee_transcripts`
 
 ## When you finish
 
-Replace the pull request description with: what you built, each file you changed, the gate results before and after, the limits you picked, which choices in this brief you think are wrong and why, and anything you did not do. Then mark the pull request ready for review. Do not merge it.
+Replace the pull request description with: what you built, each file you changed, the gate results before and after, the budgets you picked, which choices in this brief you think are wrong and why, and anything you did not do. Then mark the pull request ready for review. Do not merge it.
 
 ## Open questions
 
-For the second reviewer:
-
-1. The exporter writes its own files and does not use `bee sync`. Is the reason given enough?
-2. Markdown files for the connector as it stands, or WebVTT, which Foundry has a document format for but the local-files connector does not take?
-3. A full listing on every run, with a `get` only for what changed. `bee changed` could shorten the listing. Is the simple way enough for a first version?
-4. The removal guard's numbers: more than half, and more than five.
-5. Which transcription to use when a conversation has several.
-6. `states` defaults to `processed`, from one example in the tool's README. The real set of states is not known.
-7. A folder of its own beside `agent-host`, in TypeScript. Or part of the Go backend's tree?
-
 For the owner:
 
-1. The switch is the exporter's `enabled` setting, off by default. Is that the switch that was meant?
+1. The switch is the exporter's `enabled` setting, off by default, and off pauses without taking anything back. Is that the switch that was meant?
 2. `since` has no default, so the first real run needs a date. Which?
 3. Each transcript carries one line saying a machine wrote it and names can be wrong. Keep it?
-4. Summaries are off by default and can be turned on. Locations and links are never exported. Right?
+4. Summaries are off by default and need three separate choices to reach Foundry. Structured locations and links are never exported. Right?
+5. If `bee` on the owner's computer is set up to go through a proxy, the exporter stops unless `allow_proxy` is on. Should this export ever run through a proxy?
+
+For the second reviewer:
+
+1. Summaries get a feed of their own, so their stream is `bee_ai_summaries`. The plan's stream table names it `bee_summaries`, which would need the summaries inside the `bee` feed's folder. Does the name matter more than keeping them out of that folder?
+2. A pass may span runs, and nothing is taken back until a pass completes in a run with no failure. With a fetch limit below the history's size, a deletion at Bee is acted on only at the end of a pass. Is that the right trade?
+
+## What changed in this brief
+
+Revised on 2026-11-30 after a review against the `bee` tool's source at 0.7.1, before any work started:
+
+- It assumed a list entry carries a revision. It does not, so an edited transcript would have been missed. Every eligible conversation is now fetched again in each pass, and a pass may take several runs.
+- It assumed ISO dates, a state named `processed`, and an unwrapped `get` answer. Times are milliseconds, the finished state in the tool's tests is `COMPLETED`, an end time can be null, and `get` wraps the conversation. The shapes are now written out from the source.
+- `bee status` exits 0 when signed out, and prints a name and a masked token when signed in. The exporter now reads it privately, keeps only the account's id and the API's address, and binds the export to that account.
+- The removal guard let a small export be emptied. Emptying any export now needs confirmation, the bulk guard counts conversations and not files, and a changed account stops everything.
+- A failed or partial run now takes nothing back, and an interrupted run is recovered without mistaking its own files for a stranger's.
+- Settings changes over an existing export are now defined: summaries on and off, a later `since`, a conversation that lost its utterances.
+- It joined several transcriptions, which can repeat the same speech. It now takes one, as the tool's own formatter does, and counts what it did not take.
+- Summaries now live in a tree beside the transcripts, not under them, and reach Foundry only as a feed of their own, so the exporter alone cannot put one in front of the connector. The connector setup is written out.
+- The exporter no longer writes `.foundry-source`. That is the operator's choice.
+- The state and the lock moved out of the tree Foundry reads, and the export is made for the owner alone.
+- Added at this revision, not from the review: `allow_proxy`, because the tool's proxy setup wins over its own sign-in.
