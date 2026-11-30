@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import type {
   AgentHelperRuntime,
   AgentRuntime,
+  FoundryAgentGrokLogin,
   FoundryAgentHost,
   FoundryAgentHostAccount,
   FoundryAgentHostPairingResponse,
@@ -74,6 +75,8 @@ const state = {
   // Pairing codes made and not yet spent, with when each stops pairing.
   codes: new Map<string, number>(),
   paired: [] as Paired[],
+  grokModel: new Map<string, string>(),
+  grokLogin: new Map<string, FoundryAgentGrokLogin>(),
 };
 onReset(() => {
   state.runtimes.clear();
@@ -81,10 +84,13 @@ onReset(() => {
   state.revoked.clear();
   state.codes.clear();
   state.paired = [];
+  state.grokModel.clear();
+  state.grokLogin.clear();
   delete knobs.agentHosts;
 });
 
-const RUNTIMES: AgentRuntime[] = ["api", "claude_code", "codex"];
+const RUNTIMES: AgentRuntime[] = ["api", "claude_code", "codex", "grok"];
+const GROK_MIN = "0.2.101";
 const PAIRING_MS = 10 * 60_000;
 const ONLINE_MS = 30_000;
 const MAX_SUBSCRIPTION = { state: "signed_in", subscription: "max" } as const;
@@ -118,18 +124,26 @@ function accountsOf(
   codexVersion = CODEX_MIN,
 ): FoundryAgentHostAccount[] {
   if (a === null) return [];
-  return runtimes.map((runtime) =>
-    runtime === "codex"
-      ? {
-          runtime,
-          ...(a ?? PLUS_PLAN),
-          ...(codexVersion && {
-            version: codexVersion,
-            outdated: !versionAtLeast(codexVersion, CODEX_MIN),
-          }),
-        }
-      : { runtime, ...(a ?? MAX_SUBSCRIPTION) },
-  );
+  return runtimes.map((runtime) => {
+    if (runtime === "codex")
+      return {
+        runtime,
+        ...(a ?? PLUS_PLAN),
+        ...(codexVersion && {
+          version: codexVersion,
+          outdated: !versionAtLeast(codexVersion, CODEX_MIN),
+        }),
+      };
+    if (runtime === "grok")
+      return {
+        runtime,
+        ...(a ?? { state: "signed_out" as const }),
+        version: GROK_MIN,
+        outdated: false,
+        ...(a?.state === "signed_in" && { models: ["grok-4"] }),
+      };
+    return { runtime, ...(a ?? MAX_SUBSCRIPTION) };
+  });
 }
 
 /** What a helper runs of what it offers: not an outdated Codex, nor one of no version or it said nothing of. */
@@ -139,7 +153,7 @@ const runnable = (
 ) =>
   runtimes.filter(
     (r) =>
-      r !== "codex" ||
+      (r !== "codex" && r !== "grok") ||
       accounts.some((a) => a.runtime === r && a.version && !a.outdated),
   );
 
@@ -247,9 +261,14 @@ export function helperFailure(runtime: AgentRuntime): string | undefined {
     )
   )
     return undefined;
-  return runtime === "codex"
-    ? "Codex isn't signed in on the computer running the helper. Run codex login there, then send your message again."
-    : "Claude Code isn't signed in on the computer running the helper. Run claude, then /login there, then send your message again.";
+  switch (runtime) {
+    case "codex":
+      return "Codex isn't signed in on the computer running the helper. Run codex login there, then send your message again.";
+    case "grok":
+      return "Grok isn't signed in on the computer running the helper. Run grok login --device-auth there, then send your message again.";
+    default:
+      return "Claude Code isn't signed in on the computer running the helper. Run claude, then /login there, then send your message again.";
+  }
 }
 
 /** Where the workspace's Assistant runs, as GET runtime answers it. */
@@ -265,6 +284,9 @@ export function runtimeOf(ws: string): FoundryAgentRuntimeResponse {
       online,
       codexConfirmedAt: state.codexConfirmed.get(ws) ?? null,
       codexMinVersion: CODEX_MIN,
+      grokModel: state.grokModel.get(ws) ?? "",
+      grokMinVersion: GROK_MIN,
+      ...(state.grokLogin.get(ws) && { grokLogin: state.grokLogin.get(ws) }),
     },
   };
 }
@@ -371,7 +393,11 @@ export const agentHostRoutes: MockRoute[] = [
       const req = body as Partial<UpdateFoundryAgentRuntimeRequest>;
       const runtime = req?.runtime;
       if (!runtime || !RUNTIMES.includes(runtime))
-        return fail("INVALID_ARGUMENT", "runtime is api, claude_code or codex");
+        return fail(
+          "INVALID_ARGUMENT",
+          "runtime is api, claude_code, codex or grok",
+        );
+      if (req.setGrokModel) state.grokModel.set(ws, req.grokModel || "");
       if (req.confirmCodex && !state.codexConfirmed.has(ws))
         state.codexConfirmed.set(ws, now());
       if (runtime === "codex" && !state.codexConfirmed.has(ws))
@@ -382,6 +408,34 @@ export const agentHostRoutes: MockRoute[] = [
         );
       state.runtimes.set(ws, runtime);
       return ok(runtimeOf(ws));
+    },
+  },
+  {
+    method: "POST",
+    path: `${BASE}/grok-login`,
+    handle: ({ params, body, principal: { user } }) => {
+      const ws = params.workspaceId!;
+      const refusal = owner(ws, user.id);
+      if (refusal) return refusal;
+      const hostId = (body as { hostId?: string }).hostId ?? "";
+      const host = helperById(hostId);
+      if (!host) return fail("NOT_FOUND", "helper not found");
+      if (!host.online || !(host.runtimes || []).includes("grok"))
+        return refused(
+          ws,
+          "FOUNDRY_AGENT_HOST_OFFLINE",
+          "that helper isn't online and running Grok: start it, then sign in again",
+        );
+      const login: FoundryAgentGrokLogin = {
+        id: "01GROKLOGIN00000000000000",
+        hostId,
+        status: "code",
+        verificationUrl: "https://auth.x.ai/device",
+        userCode: "ABCD-EFGH",
+        expiresAt: new Date(Date.now() + PAIRING_MS).toISOString(),
+      };
+      state.grokLogin.set(ws, login);
+      return ok({ login });
     },
   },
   {

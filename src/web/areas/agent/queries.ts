@@ -3,6 +3,7 @@ import type {
   AgentRuntime,
   FoundryAgentHostPairingResponse,
   FoundryAgentHostResponse,
+  FoundryAgentGrokLoginResponse,
   FoundryAgentRuntimeResponse,
   UpdateFoundryAgentRuntimeRequest,
   AgentThreadResponse,
@@ -198,10 +199,12 @@ export async function setAgentRuntime(
   ws: string,
   runtime: AgentRuntime,
   confirmCodex = false,
+  grokModel?: string,
 ) {
   const body: UpdateFoundryAgentRuntimeRequest = {
     runtime,
     ...(confirmCodex && { confirmCodex }),
+    ...(grokModel !== undefined && { setGrokModel: true, grokModel }),
   };
   const r = await api<FoundryAgentRuntimeResponse>(
     `${at(ws)}/runtime`,
@@ -210,6 +213,16 @@ export async function setAgentRuntime(
   );
   trackEvent("agent_runtime_set", { runtime });
   return r.runtime ?? {};
+}
+
+/** Starts a Grok device sign-in on a helper that is online and running Grok. */
+export async function startGrokLogin(ws: string, hostId: string) {
+  const r = await api<FoundryAgentGrokLoginResponse>(
+    `${at(ws)}/grok-login`,
+    { hostId },
+    "POST",
+  );
+  return r.login ?? {};
 }
 
 /** A one-time code, ten minutes, and the command that pairs a helper with it. */

@@ -13,6 +13,7 @@
 
 import { CHECK_MS } from "./account.ts";
 import { MIN_CODEX, atLeast } from "./codex.ts";
+import { MIN_GROK, type GrokCli } from "./grok.ts";
 import {
   forgetThread,
   listThreads,
@@ -101,8 +102,47 @@ export async function serve(opts: RunOptions): Promise<void> {
 /** The CLIs' names, as the log says them. */
 const names = (clis: Cli[]) =>
   clis
-    .map((c) => (c.runtime === "codex" ? "Codex" : "Claude Code"))
+    .map((c) => {
+      switch (c.runtime) {
+        case "codex":
+          return "Codex";
+        case "grok":
+          return "Grok";
+        case "claude_code":
+          return "Claude Code";
+        default: {
+          const never: never = c.runtime;
+          return never;
+        }
+      }
+    })
     .join(" and ");
+
+const signedOutLine = (runtime: Cli["runtime"]) => {
+  switch (runtime) {
+    case "codex":
+      return "Codex isn't signed in: run codex login.";
+    case "grok":
+      return "Grok isn't signed in: run grok login --device-auth, or sign in from Settings › AI models.";
+    case "claude_code":
+      return "Claude Code isn't signed in: run claude, then /login.";
+    default: {
+      const never: never = runtime;
+      return never;
+    }
+  }
+};
+
+const started = new Set<string>();
+
+/** Starts a device sign-in once per id, on the Grok CLI when this helper runs one. */
+function startGrokLogin(id: string | undefined, opts: RunOptions) {
+  if (!id || started.has(id)) return;
+  const grok = opts.clis.find((c): c is GrokCli => c.runtime === "grok");
+  if (!grok) return;
+  started.add(id);
+  void grok.login(id, (body) => opts.foundry.grokLogin(body), opts.signal);
+}
 
 /**
  * Deletes what the CLIs keep of the threads Foundry says are gone; a sweep
@@ -151,16 +191,12 @@ async function serving(
     void opts.clis[i]!.account().then((a) => (accounts[i] = a));
   const runtimes = opts.clis.map((c) => c.runtime);
   const me = await opts.foundry.hello(runtimes, opts.version, accounts);
+  startGrokLogin(me.grok_login_id, opts);
   log(
     `Paired as ${me.name}: running Foundry's Assistant on ${names(opts.clis)}, ${opts.concurrency} turn${opts.concurrency === 1 ? "" : "s"} at a time.`,
   );
   for (const a of accounts)
-    if (a.state === "signed_out")
-      log(
-        a.runtime === "codex"
-          ? "Codex isn't signed in: run codex login."
-          : "Claude Code isn't signed in: run claude, then /login.",
-      );
+    if (a.state === "signed_out") log(signedOutLine(a.runtime));
   const checking = setInterval(
     () => opts.clis.forEach((_, i) => ask(i)),
     opts.checkMs ?? CHECK_MS,
@@ -171,7 +207,11 @@ async function serving(
     () =>
       opts.clis.forEach((c, i) => {
         const v = accounts[i]!.version;
-        if (c.runtime === "codex" && !(v && atLeast(v, MIN_CODEX))) ask(i);
+        if (
+          (c.runtime === "codex" && !(v && atLeast(v, MIN_CODEX))) ||
+          (c.runtime === "grok" && !(v && atLeast(v, MIN_GROK)))
+        )
+          ask(i);
       }),
     opts.recheckMs ?? RECHECK_MS,
   );
@@ -215,12 +255,14 @@ async function slot(
   while (!opts.signal?.aborted) {
     let turn: Turn | undefined;
     try {
-      turn = await opts.foundry.claim(
+      const claimed = await opts.foundry.claim(
         opts.clis.map((c) => c.runtime),
         opts.version,
         accounts,
         opts.signal,
       );
+      startGrokLogin(claimed.grok_login_id, opts);
+      turn = claimed.turn;
     } catch (e) {
       if (opts.signal?.aborted) return;
       if (e instanceof FoundryError && e.code === "unauthenticated") throw e;

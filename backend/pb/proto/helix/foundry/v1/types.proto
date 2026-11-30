@@ -2856,7 +2856,7 @@ message FoundryAgentThread {
   string id = 1;
   // The first message's start.
   string title = 2;
-  // api (Foundry's own worker), claude_code or codex.
+  // api (Foundry's own worker), claude_code, codex or grok.
   string runtime = 3;
   google.protobuf.Timestamp created_at = 4;
   google.protobuf.Timestamp updated_at = 5;
@@ -2869,7 +2869,7 @@ message FoundryAgentThread {
 // workspace's new threads, and the helpers that can run them.
 message FoundryAgentRuntime {
   // api (Foundry's own worker, on the workspace's model provider),
-  // claude_code or codex (a helper, on its owner's subscription).
+  // claude_code, codex or grok (a helper, on its owner's subscription).
   string runtime = 1;
   // The helpers paired with the install and not revoked, newest first.
   repeated FoundryAgentHost hosts = 2;
@@ -2883,17 +2883,39 @@ message FoundryAgentRuntime {
   google.protobuf.Timestamp codex_confirmed_at = 4;
   // The oldest Codex a helper runs it on (x.y.z): one older is outdated.
   string codex_min_version = 5;
+  // The Grok model new grok threads run on; empty is the CLI's default.
+  string grok_model = 6;
+  // The oldest Grok CLI a helper runs it on (x.y.z): one older is outdated.
+  string grok_min_version = 7;
+  // A device sign-in in progress for this workspace, while it hasn't expired.
+  FoundryAgentGrokLogin grok_login = 8;
+}
+
+// FoundryAgentGrokLogin is a device-code sign-in the helper started for the
+// owner's Grok CLI. The code is shown to the owner and not logged.
+message FoundryAgentGrokLogin {
+  string id = 1;
+  string host_id = 2;
+  // pending (the helper hasn't printed a code), code (show the link and
+  // code), signed_in, failed or expired.
+  string status = 3;
+  string verification_url = 4;
+  string user_code = 5;
+  google.protobuf.Timestamp expires_at = 6;
+  string detail = 7;
 }
 
 // FoundryAgentHost is a helper on the owner's machine, paired with the
-// install: a process outside Docker that drives the Claude Code or Codex CLI
-// the owner signed in to, and calls back only to the install's loopback.
+// install: a process outside Docker that drives the Claude Code, Codex or
+// Grok CLI the owner signed in to, and calls back only to the install's
+// loopback.
 message FoundryAgentHost {
   string id = 1;
   // The machine's name, as the helper gave it when it paired.
   string name = 2;
-  // What it runs, as of its last call: claude_code, codex. A Codex older
-  // than FoundryAgentRuntime.codex_min_version isn't run (its account says
+  // What it runs, as of its last call: claude_code, codex, grok. A Codex
+  // older than FoundryAgentRuntime.codex_min_version, or a Grok CLI older
+  // than FoundryAgentRuntime.grok_min_version, isn't run (its account says
   // outdated).
   repeated string runtimes = 3;
   // The helper's version and platform (darwin-arm64, linux-x64, ...).
@@ -2915,7 +2937,7 @@ message FoundryAgentHost {
 // FoundryAgentHostAccount is what one of a helper's CLIs is signed in to, as
 // the helper last found it.
 message FoundryAgentHostAccount {
-  // claude_code or codex: one the helper offers.
+  // claude_code, codex or grok: one the helper offers.
   string runtime = 1;
   // signed_in, signed_out (its turns fail until the person signs in) or
   // unknown (the CLI didn't start).
@@ -2926,10 +2948,11 @@ message FoundryAgentHostAccount {
   string subscription = 3;
   // The CLI's version as it says it (Codex's), when the helper read it.
   string version = 4;
-  // A Codex older than Foundry runs (FoundryAgentRuntime.codex_min_version),
-  // or of no version the helper could read: no turn runs on it until it is
-  // updated.
+  // A Codex or Grok CLI older than Foundry runs, or of no version the helper
+  // could read: no turn runs on it until it is updated.
   bool outdated = 5;
+  // Model ids `grok models` listed, for a grok account.
+  repeated string models = 6;
 }
 
 // FoundryAgentTurn is one turn of a thread: a person's message, or the result

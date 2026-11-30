@@ -1002,8 +1002,8 @@ func (s *Service) AddFoundryTools(server *mcp.Server, identity *Identity) {
 	}
 	if browse && user && s.AgentHosts {
 		addFoundryTool(s, server, identity, tool(toolFoundryGetAssistantRuntime,
-			"Get where this install's Founder runs a workspace's new threads: api (Foundry's own worker, on the workspace's model) or claude_code or codex "+
-				"(a helper on the owner's computer, on the Claude or ChatGPT subscription its CLI is signed in to), and the helpers paired with the install: "+
+			"Get where this install's Founder runs a workspace's new threads: api (Foundry's own worker, on the workspace's model) or claude_code, codex or grok "+
+				"(a helper on the owner's computer, on the Claude, ChatGPT or Grok account its CLI is signed in to), and the helpers paired with the install: "+
 				"what each offers and whether it is online. set_assistant_runtime, pair_assistant_helper and revoke_assistant_helper change them."), s.GetAssistantRuntime)
 	}
 	if browse && user {

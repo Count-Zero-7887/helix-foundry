@@ -551,8 +551,9 @@ service FoundryService {
 
   // Where a local install's Assistant runs its new threads' turns: Foundry's
   // own worker on the workspace's model provider (api), or a helper on the
-  // owner's machine driving the Claude Code or Codex CLI they signed in to
-  // (claude_code, codex), and the helpers paired with the install. A local
+  // owner's machine driving the Claude Code, Codex or Grok CLI they signed
+  // in to (claude_code, codex, grok), and the helpers paired with the
+  // install. A local
   // install's owner's only: hosted Helix serves none of these
   // (FAILED_PRECONDITION, reason FOUNDRY_AGENT_HOSTS_LOCAL_ONLY).
   rpc GetFoundryAgentRuntime(GetFoundryAgentRuntimeRequest) returns (FoundryAgentRuntimeResponse) {
@@ -573,6 +574,14 @@ service FoundryService {
   rpc RevokeFoundryAgentHost(RevokeFoundryAgentHostRequest) returns (FoundryAgentHostResponse) {
     option (google.api.http) = {
       post: "/v1/workspaces/{workspace_id}/foundry/agent/hosts/{id}:revoke"
+      body: "*"
+    };
+  }
+  // StartFoundryAgentGrokLogin asks the named helper, when it next calls, to
+  // run `grok login --device-auth` and report the link and code here.
+  rpc StartFoundryAgentGrokLogin(StartFoundryAgentGrokLoginRequest) returns (FoundryAgentGrokLoginResponse) {
+    option (google.api.http) = {
+      post: "/v1/workspaces/{workspace_id}/foundry/agent/grok-login"
       body: "*"
     };
   }
@@ -2566,19 +2575,30 @@ message GetFoundryAgentRuntimeRequest {
   string workspace_id = 1;
 }
 // UpdateFoundryAgentRuntimeRequest sets the runtime the workspace's new
-// threads take (a thread keeps its own): api, claude_code or codex. codex
-// runs with the owner's own Codex setup, so it needs their confirmation,
-// once (confirm_codex, kept as FoundryAgentRuntime.codex_confirmed_at):
-// without it, codex is FAILED_PRECONDITION (reason
-// FOUNDRY_AGENT_CODEX_UNCONFIRMED). A helper need not be online to choose
-// one; sending in its thread then is FAILED_PRECONDITION (reason
-// FOUNDRY_AGENT_HOST_OFFLINE) until it is.
+// threads take (a thread keeps its own): api, claude_code, codex or grok.
+// codex runs with the owner's own Codex setup, so it needs their
+// confirmation, once (confirm_codex, kept as
+// FoundryAgentRuntime.codex_confirmed_at): without it, codex is
+// FAILED_PRECONDITION (reason FOUNDRY_AGENT_CODEX_UNCONFIRMED). A helper
+// need not be online to choose one; sending in its thread then is
+// FAILED_PRECONDITION (reason FOUNDRY_AGENT_HOST_OFFLINE) until it is.
+// set_grok_model stores grok_model (empty is the CLI's default); without it
+// the model already stored is kept.
 message UpdateFoundryAgentRuntimeRequest {
   string workspace_id = 1;
   string runtime = 2;
   // The owner confirms what codex runs with (Settings › AI models shows it):
   // kept, so it is asked once.
   bool confirm_codex = 3;
+  string grok_model = 4;
+  bool set_grok_model = 5;
+}
+message StartFoundryAgentGrokLoginRequest {
+  string workspace_id = 1;
+  string host_id = 2;
+}
+message FoundryAgentGrokLoginResponse {
+  FoundryAgentGrokLogin login = 1;
 }
 message FoundryAgentRuntimeResponse {
   FoundryAgentRuntime runtime = 1;

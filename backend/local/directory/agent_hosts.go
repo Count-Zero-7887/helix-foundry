@@ -104,7 +104,7 @@ func runtimeSet(runtimes []model.FoundryAgentRuntime) (string, error) {
 	var names []string
 	for _, r := range runtimes {
 		if !r.Subscription() {
-			return "", fmt.Errorf("%w: a helper offers claude_code or codex, not %q", ErrInvalidAgentHost, r)
+			return "", fmt.Errorf("%w: a helper offers claude_code, codex or grok, not %q", ErrInvalidAgentHost, r)
 		}
 		if !slices.Contains(names, string(r)) {
 			names = append(names, string(r))
@@ -330,14 +330,14 @@ func (s *Store) AgentRuntime(ctx context.Context, workspaceID string) (agent.Run
 func agentRuntime(ctx context.Context, q interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }, workspaceID, suffix string) (agent.RuntimeSetting, error) {
-	var runtime string
+	var runtime, grokModel string
 	var confirmed sql.NullTime
-	err := q.QueryRowContext(ctx, `SELECT runtime, codex_confirmed_at FROM foundry_local_agent_settings WHERE workspace_id=?`+suffix,
-		workspaceID).Scan(&runtime, &confirmed)
+	err := q.QueryRowContext(ctx, `SELECT runtime, codex_confirmed_at, grok_model FROM foundry_local_agent_settings WHERE workspace_id=?`+suffix,
+		workspaceID).Scan(&runtime, &confirmed, &grokModel)
 	if errors.Is(err, sql.ErrNoRows) {
 		return agent.RuntimeSetting{Runtime: model.FoundryAgentRuntimeAPI}, nil
 	}
-	out := agent.RuntimeSetting{Runtime: model.FoundryAgentRuntime(runtime)}
+	out := agent.RuntimeSetting{Runtime: model.FoundryAgentRuntime(runtime), GrokModel: grokModel}
 	if confirmed.Valid {
 		out.CodexConfirmedAt = &confirmed.Time
 	}
@@ -348,9 +348,10 @@ var _ agent.HostRegistry = (*Store)(nil)
 
 // SetAgentRuntime sets where the workspace's new threads run, recording the
 // owner's confirmation of codex when confirmCodex (kept once made): codex
-// without one is agent.ErrCodexUnconfirmed, and changes nothing.
+// without one is agent.ErrCodexUnconfirmed, and changes nothing. grokModel,
+// when set, replaces the workspace's Grok model (empty is the CLI's default).
 func (s *Store) SetAgentRuntime(ctx context.Context, workspaceID string, runtime model.FoundryAgentRuntime,
-	confirmCodex bool) (agent.RuntimeSetting, error) {
+	confirmCodex bool, grokModel *string) (agent.RuntimeSetting, error) {
 	if !runtime.Valid() {
 		return agent.RuntimeSetting{}, fmt.Errorf("no runtime %q", runtime)
 	}
@@ -368,9 +369,17 @@ func (s *Store) SetAgentRuntime(ctx context.Context, workspaceID string, runtime
 		if runtime == model.FoundryAgentRuntimeCodex && confirmed == nil {
 			return agent.ErrCodexUnconfirmed
 		}
-		out = agent.RuntimeSetting{Runtime: runtime, CodexConfirmedAt: confirmed}
-		_, err = tx.ExecContext(ctx, `INSERT INTO foundry_local_agent_settings (workspace_id, runtime, codex_confirmed_at) VALUES (?, ?, ?)
-ON DUPLICATE KEY UPDATE runtime=VALUES(runtime), codex_confirmed_at=VALUES(codex_confirmed_at)`, workspaceID, string(runtime), confirmed)
+		chosen := was.GrokModel
+		if grokModel != nil {
+			if *grokModel != "" && !agent.ValidGrokModel(*grokModel) {
+				return agent.ErrGrokModelInvalid
+			}
+			chosen = *grokModel
+		}
+		out = agent.RuntimeSetting{Runtime: runtime, CodexConfirmedAt: confirmed, GrokModel: chosen}
+		_, err = tx.ExecContext(ctx, `INSERT INTO foundry_local_agent_settings (workspace_id, runtime, codex_confirmed_at, grok_model) VALUES (?, ?, ?, ?)
+ON DUPLICATE KEY UPDATE runtime=VALUES(runtime), codex_confirmed_at=VALUES(codex_confirmed_at), grok_model=VALUES(grok_model)`,
+			workspaceID, string(runtime), confirmed, chosen)
 		return err
 	})
 	return out, err

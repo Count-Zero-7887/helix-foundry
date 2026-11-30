@@ -9,6 +9,7 @@ import { delimiter, join } from "node:path";
 export const CLIS = {
   claude: { env: "FOUNDRY_CLAUDE_PATH" },
   codex: { env: "FOUNDRY_CODEX_PATH" },
+  grok: { env: "FOUNDRY_GROK_PATH" },
 } as const;
 export type CliName = keyof typeof CLIS;
 

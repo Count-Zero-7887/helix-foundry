@@ -155,6 +155,7 @@ var methods = map[string]check{
 	foundry("UpdateFoundryAgentRuntime"):     checkWorkspace,
 	foundry("CreateFoundryAgentHostPairing"): checkWorkspace,
 	foundry("RevokeFoundryAgentHost"):        checkWorkspace,
+	foundry("StartFoundryAgentGrokLogin"):    checkWorkspace,
 	// The caller's source grants, which every Founder attempt reads for its
 	// Reach (agent.reachOf): the owner is never a grantee, so it answers so.
 	foundry("GetMyFoundryAccess"): checkWorkspace,

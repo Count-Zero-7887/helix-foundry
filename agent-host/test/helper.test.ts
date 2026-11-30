@@ -78,8 +78,9 @@ beforeEach(async () => {
     FOUNDRY_AGENT_HOST_STATE: join(dir, "state"),
     FAKE_CLAUDE_LOG: log,
     FAKE_CLAUDE_SCENARIO: "answer",
-    // No Codex is found here unless a test names one.
+    // No Codex or Grok is found here unless a test names one.
     FOUNDRY_CODEX_PATH: join(dir, "no-codex"),
+    FOUNDRY_GROK_PATH: join(dir, "no-grok"),
   };
 });
 
