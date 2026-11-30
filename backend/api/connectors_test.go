@@ -1209,9 +1209,46 @@ func TestLocalFilesConnectorAPI(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(base, "calls", "call.md"), []byte("call\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(base, "notes", ".foundry-source"), []byte("marker\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "notes", "skip.pdf"), []byte("pdf\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var opened []string
+	var markerRead int
 	s, store, _ := connectorService(t, "http://unused", freePlan)
-	s.deps.ConnectorCatalog = s.deps.ConnectorCatalog.WithLocalFiles(connector.LocalFilesOptions{SourcesBase: base, MaxPerStream: 1000})
+	s.deps.ConnectorCatalog = s.deps.ConnectorCatalog.WithLocalFiles(connector.LocalFilesOptions{
+		SourcesBase: base, MaxPerStream: 1000,
+		Open: func(path string) (connector.LocalFile, error) {
+			opened = append(opened, path)
+			f, err := os.Open(path)
+			if err != nil {
+				return nil, err
+			}
+			if filepath.Base(path) == ".foundry-source" {
+				return &apiCountingFile{File: f, n: &markerRead}, nil
+			}
+			return f, nil
+		},
+	})
 	ctx := context.Background()
+	tested, err := s.TestConnector(ctx, &foundryv1.TestConnectorRequest{WorkspaceId: "ws-1", Config: localFilesConfig(false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	warnings := tested.GetDiscovery().GetWarnings()
+	if len(warnings) == 0 || !strings.Contains(warnings[0], "candidate files") || !strings.Contains(warnings[0], "1 other_type") {
+		t.Fatalf("warnings %#v", warnings)
+	}
+	for _, p := range opened {
+		if filepath.Base(p) != ".foundry-source" {
+			t.Fatalf("test call opened %v", opened)
+		}
+	}
+	if markerRead != 0 {
+		t.Fatalf("marker bytes read %d", markerRead)
+	}
 	created, err := s.CreateConnector(ctx, &foundryv1.CreateConnectorRequest{WorkspaceId: "ws-1", Name: "Notes", Config: localFilesConfig(false)})
 	if err != nil {
 		t.Fatal(err)
@@ -1261,6 +1298,17 @@ func TestLocalFilesConnectorAPI(t *testing.T) {
 	if beforeRows != afterRows || beforeStreams != afterStreams {
 		t.Fatalf("rows %s -> %s\nstreams %s -> %s", beforeRows, afterRows, beforeStreams, afterStreams)
 	}
+}
+
+type apiCountingFile struct {
+	*os.File
+	n *int
+}
+
+func (f *apiCountingFile) Read(p []byte) (int, error) {
+	n, err := f.File.Read(p)
+	*f.n += n
+	return n, err
 }
 
 func localFilesConfig(allow bool) *foundryv1.ConnectorConfig {

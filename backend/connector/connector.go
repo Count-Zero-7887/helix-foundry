@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"slices"
@@ -407,6 +408,14 @@ func (c *Catalog) WithSlackFeed(opts SlackFeedOptions) *Catalog {
 	return &Catalog{kinds: kinds}
 }
 
+// LocalFile is a source file or marker opened for reading. Tests wrap it to
+// count bytes read and to refuse opens.
+type LocalFile interface {
+	Read([]byte) (int, error)
+	Stat() (fs.FileInfo, error)
+	Close() error
+}
+
 // LocalFilesOptions is what a deployment sets for the local_files kind.
 // The API never carries them: a feed is a name under SourcesBase, Exclude
 // lists subfolders of a feed that another feed owns, MaxPerStream is
@@ -418,6 +427,8 @@ type LocalFilesOptions struct {
 	Exclude      map[string][]string
 	MaxPerStream int
 	MaxBytes     int64
+	// Open opens a source file or a marker. Nil means os.Open.
+	Open func(path string) (LocalFile, error)
 }
 
 // WithLocalFiles is the catalog with its local_files kind wired to opts.
