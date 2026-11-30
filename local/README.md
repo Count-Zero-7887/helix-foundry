@@ -208,9 +208,29 @@ The example file has that block commented out. Uncomment it in the operator's co
 
 **Who can see them.** Any workspace on the install can use any mounted folder. A local install has one owner and no sign-in. Mount folders only on an install meant for the people allowed to see them.
 
+### What a sync leaves out
+
+A sync counts files it leaves out by reason. The reasons are:
+
+- **dot_name** — the name starts with a dot. A dot folder counts once; what is inside it is not listed.
+- **no_target** — a link whose target is missing.
+- **excluded_subfolder** — a subfolder the deployment excludes from this feed. It counts once, however many files it holds.
+- **not_regular** — neither a regular file nor a folder.
+- **other_type** — a regular file whose extension is not taken (only `.md`, `.markdown`, and `.txt` are).
+- **derived_off** — its role rule is `derived` while `include_derived` is false.
+- **not_selected** — the connector has a non-empty `only` list and the file is not on it.
+- **empty** — zero bytes.
+- **not_utf8** — its kept text is not valid UTF-8 (known only when the file is read).
+
+The marker `.foundry-source` at a feed's root is never counted.
+
+**Before importing,** open the connection form and use Test connection. The Warnings list shows each feed's candidate file count and left-out reasons. Those are candidates: text that is not UTF-8 shows only after a sync.
+
+**After a pass,** read `docker compose logs foundry` for the lines `local files scan`, `local files stream`, and `local files pass`. Lines from one pass share an `attempt` value. They describe the connector's pass only; the sync's final result is the connector's sync record (the engine still publishes the snapshot after the pass returns, and that step can fail).
+
 **A missing host folder fails the start on purpose.** The override uses the long bind form with `create_host_path: false`, so Docker does not create an empty folder when the path is missing. An empty mount would look like every file was deleted to a sync. `docker compose config` does not check this; it shows only at start.
 
-**A drive that is not attached.** A folder on a drive that is not attached can still mount as empty. The connector guards against that: a source may be empty only if the operator has put an empty file named `.foundry-source` in that host folder. The connector only reads it; it does not create the marker.
+**A drive that is not attached.** A folder on a drive that is not attached can still mount as empty. The connector guards against that: a source may be empty only if the operator has put an empty file named `.foundry-source` in that host folder. The connector opens it to check it is there and reads none of its bytes; it does not create the marker.
 
 **Check the mounts are in place** (with your override pointed at a folder that exists; no containers need to start for `config`):
 
