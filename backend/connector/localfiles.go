@@ -284,7 +284,7 @@ func (k *localFilesKind) SyncPass(ctx context.Context, src Source, tables []Tabl
 	if w == nil {
 		return tables, invalid("local files has no object %q", localFilesTable)
 	}
-	settings, _, err := k.settings(src)
+	settings, streams, err := k.settings(src)
 	if err != nil {
 		return tables, err
 	}
@@ -304,6 +304,9 @@ func (k *localFilesKind) SyncPass(ctx context.Context, src Source, tables []Tabl
 		byFeed[reports[i].name] = &reports[i]
 	}
 	streamOffered := map[string]int{}
+	for _, stream := range streams {
+		streamOffered[stream.Name] = 0
+	}
 	var totalRows, totalOffered int
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
@@ -664,6 +667,7 @@ type localCandidate struct {
 	stream  string // named stream, empty when the file uses a default stream
 	order   int
 	buckets int
+	size    int64
 }
 
 type localPlanned struct {
@@ -701,7 +705,7 @@ func (k *localFilesKind) collect(settings LocalFilesSettings, mode collectMode) 
 			role, derived, stream := matchLocalRole(file.name, feed.Roles)
 			candidates = append(candidates, localCandidate{
 				feed: feed.Name, rel: file.rel, lexical: file.lexical, role: role, derived: derived, stream: stream,
-				order: i, buckets: feed.Buckets,
+				order: i, buckets: feed.Buckets, size: file.size,
 			})
 			byPath[file.rel] = true
 		}
@@ -721,6 +725,10 @@ func (k *localFilesKind) collect(settings LocalFilesSettings, mode collectMode) 
 			}
 			if len(settings.Only) > 0 && !only[file.rel] {
 				left.NotSelected++
+				continue
+			}
+			if file.size == 0 {
+				left.Empty++
 				continue
 			}
 			eligible = append(eligible, file)
@@ -913,6 +921,7 @@ type walkedFile struct {
 	name    string
 	rel     string
 	lexical string
+	size    int64
 }
 
 func (k *localFilesKind) walkFeed(feed, lexicalRoot, resolvedRoot string, exclude []string) ([]walkedFile, bool, localLeftOut, error) {
@@ -994,11 +1003,7 @@ func (k *localFilesKind) walkFeed(feed, lexicalRoot, resolvedRoot string, exclud
 				left.OtherType++
 				continue
 			}
-			if info.Size() == 0 {
-				left.Empty++
-				continue
-			}
-			files = append(files, walkedFile{name: name, rel: nextRel, lexical: nextLexical})
+			files = append(files, walkedFile{name: name, rel: nextRel, lexical: nextLexical, size: info.Size()})
 		}
 		return nil
 	}

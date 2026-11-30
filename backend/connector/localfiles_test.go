@@ -1254,10 +1254,12 @@ func TestLocalFilesReportReasonOrder(t *testing.T) {
 	writeFileAt(t, filepath.Join(notes, ".hidden.md"), "", time.Time{})
 	writeFileAt(t, filepath.Join(notes, "made.md"), "made\n", time.Time{})
 	writeFileAt(t, filepath.Join(notes, "other.md"), "other\n", time.Time{})
+	writeFileAt(t, filepath.Join(notes, "made-empty.md"), "", time.Time{})
+	writeFileAt(t, filepath.Join(notes, "plain-empty.md"), "", time.Time{})
 	k := filesKind(base, 1000, nil)
 	settings := LocalFilesSettings{
 		Feeds: []LocalFilesFeed{{Name: "notes", Buckets: 1, Roles: []LocalFilesRole{
-			{Role: "notes", Match: "made.md", Derived: true},
+			{Role: "notes", Match: "made*.md", Derived: true},
 		}}},
 		Only: []LocalFilesOnly{{Feed: "notes", Path: "keep.md"}},
 	}
@@ -1272,11 +1274,20 @@ func TestLocalFilesReportReasonOrder(t *testing.T) {
 	if strings.Contains(line, "left_out_empty=") {
 		t.Fatalf("empty took priority: %s", line)
 	}
-	if logAttr(line, "left_out_derived_off") != "1" {
-		t.Fatalf("derived outside only: %s", line)
+	if logAttr(line, "left_out_derived_off") != "2" {
+		t.Fatalf("derived outside only (incl zero-byte): %s", line)
 	}
-	if logAttr(line, "left_out_not_selected") != "1" {
-		t.Fatalf("other not selected: %s", line)
+	if logAttr(line, "left_out_not_selected") != "2" {
+		t.Fatalf("other and plain-empty not selected: %s", line)
+	}
+
+	emptyOnly := LocalFilesSettings{
+		Feeds: []LocalFilesFeed{{Name: "notes", Buckets: 1}},
+		Only:  []LocalFilesOnly{{Feed: "notes", Path: "plain-empty.md"}},
+	}
+	rows, err := syncFilesResult(k, emptyOnly, &localDocs{})
+	if err == nil || !strings.Contains(err.Error(), "not eligible") || len(rows) != 0 {
+		t.Fatalf("only empty err %v rows %d", err, len(rows))
 	}
 }
 
@@ -1362,6 +1373,32 @@ func TestLocalFilesReportStreams(t *testing.T) {
 		t.Fatalf("%v\n%s", streams, buf.String())
 	}
 	if logAttr(streams[0], "stream") > logAttr(streams[1], "stream") {
+		t.Fatalf("stream order %v", streams)
+	}
+
+	base3 := t.TempDir()
+	writeFileAt(t, filepath.Join(base3, "good", "page.md"), "page\n", time.Time{})
+	k3 := filesKind(base3, 1000, nil)
+	ctx, buf = captureLocalLog(t)
+	settings = LocalFilesSettings{Feeds: []LocalFilesFeed{{
+		Name: "good", Buckets: 2,
+		Roles: []LocalFilesRole{{Role: "call", Match: "call*.md", Stream: "calls"}},
+	}}}
+	if _, err := syncFilesLogged(t, ctx, k3, settings, &localDocs{}); err != nil {
+		t.Fatal(err)
+	}
+	streams = logLines(buf, "local files stream")
+	if len(streams) != 3 {
+		t.Fatalf("want three streams including zero-offer: %v\n%s", streams, buf.String())
+	}
+	got := map[string]string{}
+	for _, line := range streams {
+		got[logAttr(line, "stream")] = logAttr(line, "offered")
+	}
+	if got["good_calls"] != "0" || got["good_text_1"] == "" || got["good_text_2"] == "" {
+		t.Fatalf("stream offers %#v", got)
+	}
+	if logAttr(streams[0], "stream") != "good_calls" || logAttr(streams[1], "stream") != "good_text_1" || logAttr(streams[2], "stream") != "good_text_2" {
 		t.Fatalf("stream order %v", streams)
 	}
 }
