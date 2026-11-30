@@ -99,3 +99,58 @@ test("adds a connector, tests it, saves, and edits only allow empty", async ({
   ).toContainText("Allowed");
   await expect(page.getByText(/1 bucket/i)).toBeVisible();
 });
+
+test("rejects a bad PDF streams entry before Test and Save", async ({
+  page,
+}) => {
+  let testCalls = 0;
+  let createCalls = 0;
+  await page.route("**/foundry/connectors:test", async (route) => {
+    testCalls++;
+    await route.continue();
+  });
+  await page.route("**/foundry/connectors", async (route) => {
+    const url = route.request().url();
+    if (
+      route.request().method() === "POST" &&
+      !url.includes("connectors:test")
+    ) {
+      createCalls++;
+    }
+    await route.continue();
+  });
+
+  await openPicker(page);
+  await dialog(page)
+    .getByRole("button", { name: "Local files", exact: true })
+    .click();
+  const form = dialog(page);
+  await form.getByLabel("Name").first().fill("notes");
+  const pdf = form.getByLabel("PDF streams");
+  const message = "PDF streams must be a whole number from 0 to 8.";
+
+  await pdf.fill("9");
+  await form.getByRole("button", { name: "Test connection" }).click();
+  await expect(form.getByText(message)).toBeVisible();
+  await expect(pdf).toHaveAttribute("aria-invalid", "true");
+  expect(testCalls).toBe(0);
+
+  await pdf.fill("two");
+  await form.getByRole("button", { name: "Test connection" }).click();
+  await expect(form.getByText(message)).toBeVisible();
+  await expect(pdf).toHaveAttribute("aria-invalid", "true");
+  expect(testCalls).toBe(0);
+
+  await pdf.fill("2");
+  await form.getByRole("button", { name: "Test connection" }).click();
+  await expect(form).toContainText(/candidate files/i);
+  expect(testCalls).toBe(1);
+
+  await pdf.fill("9");
+  await form.getByRole("button", { name: "Test connection" }).click();
+  await expect(form.getByText(message)).toBeVisible();
+  await expect(
+    form.getByRole("button", { name: /Connect and sync/ }),
+  ).toHaveCount(0);
+  expect(createCalls).toBe(0);
+});

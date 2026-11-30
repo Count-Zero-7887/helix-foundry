@@ -657,6 +657,30 @@ func pdfExternalID(t *testing.T, f fixture, rel string) string {
 	return row["id"].(string)
 }
 
+// Test 8 through the sync engine: a zero-byte PDF beside one other file.
+func TestLocalFilesPDFEmptyEngine(t *testing.T) {
+	base := t.TempDir()
+	notes := filepath.Join(base, "notes")
+	writeAt(t, filepath.Join(notes, "page.md"), "page\n", time.Time{})
+	writeAt(t, filepath.Join(notes, "empty.pdf"), "", time.Time{})
+	settings := connector.LocalFilesSettings{Feeds: []connector.LocalFilesFeed{{Name: "notes", Buckets: 1, PdfBuckets: 1}}}
+	f, _ := newLocalFixture(t, base, settings)
+	f.run(t, "sync-1")
+	if rowStill(t, f, "empty.pdf") {
+		t.Fatal("empty pdf has a row")
+	}
+	if _, text := heldText(t, f, "notes_text", "page.md"); !strings.HasSuffix(text, "page\n") {
+		t.Fatalf("page %q", text)
+	}
+	f.run(t, "sync-2")
+	if rowStill(t, f, "empty.pdf") {
+		t.Fatal("empty pdf has a row after second sync")
+	}
+	if _, text := heldText(t, f, "notes_text", "page.md"); !strings.HasSuffix(text, "page\n") {
+		t.Fatalf("page after second %q", text)
+	}
+}
+
 // Tests 1–4 through the sync engine for PDFs.
 func TestLocalFilesPDFSyncEngine(t *testing.T) {
 	base := t.TempDir()

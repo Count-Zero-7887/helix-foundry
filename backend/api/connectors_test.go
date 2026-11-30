@@ -1418,3 +1418,48 @@ func TestLocalFilesPDFBucketsAPI(t *testing.T) {
 		t.Fatalf("change pdf_buckets err %v", err)
 	}
 }
+
+// Test 19 API: stored settings with stream pdf_1 and no pdf_buckets; allow_empty alone is accepted.
+func TestLocalFilesPDFLegacyAllowEmptyAPI(t *testing.T) {
+	base := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(base, "notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "notes", "page.md"), []byte("page\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "notes", "guide.pdf"), []byte("%PDF-1.4\nok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, store, _ := connectorService(t, "http://unused", freePlan)
+	s.deps.ConnectorCatalog = s.deps.ConnectorCatalog.WithLocalFiles(connector.LocalFilesOptions{
+		SourcesBase: base, MaxPerStream: 1000, MaxPDFBytes: 3 << 20,
+	})
+	ctx := context.Background()
+	feed := &foundryv1.LocalFilesFeed{
+		Name: "notes", Buckets: 1,
+		Roles: []*foundryv1.LocalFilesRole{{Role: "x", Match: "page.md", Stream: "pdf_1"}},
+	}
+	cfg := &foundryv1.ConnectorConfig{Kind: &foundryv1.ConnectorConfig_LocalFiles{LocalFiles: &foundryv1.LocalFilesConnectorConfig{
+		Feeds: []*foundryv1.LocalFilesFeed{feed},
+	}}}
+	created, err := s.CreateConnector(ctx, &foundryv1.CreateConnectorRequest{WorkspaceId: "ws-1", Name: "Notes", Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.GetConnector().GetId()
+	if bytes.Contains(store.rows[id].Config, []byte("pdf_buckets")) {
+		t.Fatalf("stored added pdf_buckets: %s", store.rows[id].Config)
+	}
+	edit := &foundryv1.ConnectorConfig{Kind: &foundryv1.ConnectorConfig_LocalFiles{LocalFiles: &foundryv1.LocalFilesConnectorConfig{
+		AllowEmpty: true,
+		Feeds: []*foundryv1.LocalFilesFeed{{
+			Name: "notes", Buckets: 1,
+			Roles: []*foundryv1.LocalFilesRole{{Role: "x", Match: "page.md", Stream: "pdf_1"}},
+		}},
+	}}}
+	updated, err := s.UpdateConnector(ctx, &foundryv1.UpdateConnectorRequest{WorkspaceId: "ws-1", Id: id, Config: edit})
+	if err != nil || !updated.GetConnector().GetConfig().GetLocalFiles().GetAllowEmpty() {
+		t.Fatalf("allow_empty update = %v %v", updated, err)
+	}
+}

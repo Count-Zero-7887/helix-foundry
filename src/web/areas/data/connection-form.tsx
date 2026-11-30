@@ -27,6 +27,7 @@ import {
   updateConnector,
 } from "./data-api";
 import {
+  hasLocalFilesProblems,
   localFilesEditConfig,
   localFilesProblems,
   type LocalFilesProblems,
@@ -323,17 +324,7 @@ export function ConnectionForm({
     run("test", async () => {
       if (form.kind === "local_files") {
         const probs = localFilesProblems(form);
-        if (
-          probs.only ||
-          probs.streams ||
-          probs.onlyLines.some(Boolean) ||
-          probs.feeds.some(
-            (f) =>
-              f.name ||
-              f.buckets ||
-              f.roles.some((r) => r.role || r.match || r.stream),
-          )
-        ) {
+        if (hasLocalFilesProblems(probs)) {
           setLocalProblems(probs);
           return;
         }
@@ -386,17 +377,7 @@ export function ConnectionForm({
       if (selection === "none") return;
       if (form.kind === "local_files" && !editing) {
         const probs = localFilesProblems(form);
-        if (
-          probs.only ||
-          probs.streams ||
-          probs.onlyLines.some(Boolean) ||
-          probs.feeds.some(
-            (f) =>
-              f.name ||
-              f.buckets ||
-              f.roles.some((r) => r.role || r.match || r.stream),
-          )
-        ) {
+        if (hasLocalFilesProblems(probs)) {
           setLocalProblems(probs);
           return;
         }

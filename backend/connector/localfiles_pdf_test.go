@@ -254,22 +254,24 @@ func TestLocalFilesPDFBuckets(t *testing.T) {
 	}
 }
 
-// Test 7: over-size from listing is never opened; exact limit is imported.
+// Test 7: over-size from listing is never opened; exact limit is imported;
+// one byte over is left out.
 func TestLocalFilesPDFOverSize(t *testing.T) {
 	base := t.TempDir()
 	notes := filepath.Join(base, "notes")
 	const limit = 40
-	over := madeUpPDF + strings.Repeat("x", limit)
-	if int64(len(over)) <= limit {
-		t.Fatal("over fixture too small")
+	exact := make([]byte, limit)
+	copy(exact, []byte("%PDF-1.4\n"))
+	for i := len("%PDF-1.4\n"); i < len(exact); i++ {
+		exact[i] = 'x'
 	}
-	fit := madeUpPDF
-	if int64(len(fit)) > limit {
-		t.Fatal("fit fixture too large")
+	over := append(append([]byte{}, exact...), 'y')
+	if int64(len(exact)) != limit || int64(len(over)) != limit+1 {
+		t.Fatalf("fixtures %d and %d", len(exact), len(over))
 	}
 	writeFileAt(t, filepath.Join(notes, "page.md"), "page\n", time.Time{})
-	writePDF(t, filepath.Join(notes, "big.pdf"), over, time.Time{})
-	writePDF(t, filepath.Join(notes, "fit.pdf"), fit, time.Time{})
+	writeFileAt(t, filepath.Join(notes, "exact.pdf"), string(exact), time.Time{})
+	writeFileAt(t, filepath.Join(notes, "over.pdf"), string(over), time.Time{})
 	rec := &openRecorder{}
 	k := &localFilesKind{opts: LocalFilesOptions{SourcesBase: base, MaxPerStream: 1000, MaxPDFBytes: limit, Open: rec.open}}
 	ctx, buf := captureLocalLog(t)
@@ -278,20 +280,20 @@ func TestLocalFilesPDFOverSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := rowsByPath(rows)
-	if got["big.pdf"] != nil || got["fit.pdf"] == nil {
+	if got["over.pdf"] != nil || got["exact.pdf"] == nil || got["exact.pdf"]["bytes"] != float64(limit) {
 		t.Fatalf("rows %#v", got)
 	}
 	if leftCounts(t, buf)["pdf_over_size"] != "1" {
 		t.Fatalf("%v", leftCounts(t, buf))
 	}
 	for _, p := range rec.paths {
-		if filepath.Base(p) == "big.pdf" {
+		if filepath.Base(p) == "over.pdf" {
 			t.Fatalf("opened oversize %v", rec.paths)
 		}
 	}
 }
 
-// Test 8: zero-byte PDF counts as empty; sync succeeds.
+// Test 8: zero-byte PDF counts as empty; sync succeeds (stand-in).
 func TestLocalFilesPDFEmpty(t *testing.T) {
 	base := t.TempDir()
 	writeFileAt(t, filepath.Join(base, "notes", "page.md"), "page\n", time.Time{})
@@ -469,7 +471,6 @@ func TestLocalFilesPDFDryRunReasons(t *testing.T) {
 		"off.pdf": errorsNew("should not open"), "made.pdf": errorsNew("should not open"), "big.pdf": errorsNew("should not open"),
 	}}
 	k := &localFilesKind{opts: LocalFilesOptions{SourcesBase: base, MaxPerStream: 1000, MaxPDFBytes: 40, Open: rec.open}}
-	// Feed with pdf off for off.pdf; separate feeds would complicate. One Discover with pdf_buckets 0:
 	raw := localJSON(t, LocalFilesSettings{Feeds: []LocalFilesFeed{{
 		Name: "notes", Buckets: 1, PdfBuckets: 0,
 		Roles: []LocalFilesRole{{Role: "made", Match: "made.pdf", Derived: true}},
@@ -478,8 +479,9 @@ func TestLocalFilesPDFDryRunReasons(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.Warnings) == 0 || !strings.Contains(d.Warnings[0], "pdf_off") {
-		t.Fatalf("warnings %#v", d.Warnings)
+	wantOff := "feed notes: 1 candidate files, 3 left out (3 pdf_off)"
+	if len(d.Warnings) != 1 || d.Warnings[0] != wantOff {
+		t.Fatalf("warnings %#v want %q", d.Warnings, wantOff)
 	}
 	for _, p := range rec.paths {
 		baseName := filepath.Base(p)
@@ -496,9 +498,9 @@ func TestLocalFilesPDFDryRunReasons(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := d.Warnings[0]
-	if !strings.Contains(w, "pdf_derived") || !strings.Contains(w, "pdf_over_size") {
-		t.Fatalf("warnings %#v", d.Warnings)
+	wantOn := "feed notes: 2 candidate files, 2 left out (1 pdf_derived, 1 pdf_over_size)"
+	if len(d.Warnings) != 1 || d.Warnings[0] != wantOn {
+		t.Fatalf("warnings %#v want %q", d.Warnings, wantOn)
 	}
 	for _, p := range rec.paths {
 		if strings.HasSuffix(filepath.Base(p), ".pdf") {
@@ -513,30 +515,49 @@ type errString string
 
 func (e errString) Error() string { return string(e) }
 
-// Test 18: privacy — distinctive PDF names never appear in logs.
+// Test 18: privacy — distinctive PDF names never appear in logs or dry-run warnings.
 func TestLocalFilesPDFPrivacy(t *testing.T) {
 	base := t.TempDir()
 	notes := filepath.Join(base, "notes")
+	archive := filepath.Join(base, "archive")
 	writeFileAt(t, filepath.Join(notes, "keep.md"), "keep\n", time.Time{})
+	writeFileAt(t, filepath.Join(archive, "keep.md"), "keep\n", time.Time{})
 	names := []string{"zephyr-off.pdf", "quoll-derived.pdf", "manta-over.pdf", "ibis-empty.pdf"}
-	writePDF(t, filepath.Join(notes, names[0]), madeUpPDF, time.Time{})
+	writePDF(t, filepath.Join(archive, names[0]), madeUpPDF, time.Time{})
 	writePDF(t, filepath.Join(notes, names[1]), madeUpPDF, time.Time{})
 	writePDF(t, filepath.Join(notes, names[2]), madeUpPDF+strings.Repeat("x", 80), time.Time{})
 	writeFileAt(t, filepath.Join(notes, names[3]), "", time.Time{})
 	k := &localFilesKind{opts: LocalFilesOptions{SourcesBase: base, MaxPerStream: 1000, MaxPDFBytes: 40}}
-	settings := LocalFilesSettings{Feeds: []LocalFilesFeed{{
-		Name: "notes", Buckets: 1, PdfBuckets: 1,
-		Roles: []LocalFilesRole{{Role: "made", Match: "quoll-derived.pdf", Derived: true}},
-	}}}
+	settings := LocalFilesSettings{Feeds: []LocalFilesFeed{
+		{
+			Name: "notes", Buckets: 1, PdfBuckets: 1,
+			Roles: []LocalFilesRole{{Role: "made", Match: "quoll-derived.pdf", Derived: true}},
+		},
+		{Name: "archive", Buckets: 1, PdfBuckets: 0},
+	}}
+	raw := localJSON(t, settings)
+	d, err := k.Discover(context.Background(), Source{Settings: raw})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, buf := captureLocalLog(t)
 	if _, err := syncFilesLogged(t, ctx, k, settings, &localDocs{}); err != nil {
 		t.Fatal(err)
 	}
 	logText := buf.String()
 	for _, name := range names {
+		for _, w := range d.Warnings {
+			if strings.Contains(w, name) {
+				t.Fatalf("warning held %s: %s", name, w)
+			}
+		}
 		if strings.Contains(logText, name) {
 			t.Fatalf("log held %s\n%s", name, logText)
 		}
+	}
+	joined := strings.Join(d.Warnings, "\n")
+	if !strings.Contains(joined, "pdf_off") {
+		t.Fatalf("pdf_off missing from warnings %#v", d.Warnings)
 	}
 }
 
