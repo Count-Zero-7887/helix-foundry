@@ -8,6 +8,10 @@ import type {
   DatabaseConnectorConfig,
   EventsConnectorConfig,
   GitHubConnectorConfig,
+  LocalFilesConnectorConfig,
+  LocalFilesFeed,
+  LocalFilesOnly,
+  LocalFilesRole,
   PostHogConnectorConfig,
   S3ConnectorConfig,
   S3ConnectorSetup,
@@ -138,6 +142,7 @@ export const kinds: MockKind[] = [
   { name: "postgres", displayName: "PostgreSQL", requiresPro: true },
   { name: "mysql", displayName: "MySQL", requiresPro: true },
   { name: "s3", displayName: "Amazon S3", requiresPro: true },
+  { name: "local_files", displayName: "Local files", requiresPro: false },
   { name: "events", displayName: "API source", requiresPro: false },
 ];
 /** An API source's description, in characters. */
@@ -2539,6 +2544,32 @@ export function documentStreams(
       },
     ];
   }
+  if ("localFiles" in s) {
+    const names = localFilesStreamNames(s.localFiles);
+    if (!Array.isArray(names)) return [];
+    return names.map((name) => {
+      const feed = name.split("_")[0] || name;
+      return {
+        stream: {
+          name,
+          table: "files",
+          title: name.replace(/_/g, " "),
+          description: `Markdown files from the ${feed} feed.`,
+          mediaType: "text/markdown" as const,
+        },
+        documents: [
+          {
+            externalId: `${name}/sample.md`,
+            version: "1|sample",
+            at: syncedAt,
+            title: `${name} sample`,
+            url: "",
+            text: `# ${name}\n\nA made-up file from the ${feed} feed.\n`,
+          },
+        ],
+      };
+    });
+  }
   if (!("granola" in s)) return [];
   const transcripts = !!s.granola.transcripts;
   return granolaStreams.map((stream) => ({
@@ -2873,6 +2904,219 @@ const REGION = /^[a-z]{2}(-[a-z]+)+-\d{1,2}$/;
 const ROLE_ARN = /^arn:aws:iam::(\d{12}):role\/[\w+=,.@/-]{1,512}$/;
 const M9 =
   "Helix can only reach public storage outside Helix; check the endpoint";
+
+const LOCAL_FEED_NAME = /^[a-z][a-z0-9_]{0,19}$/;
+const LOCAL_STREAM_NAME = /^[a-z][a-z0-9_]{0,10}$/;
+
+function reservedLocalStream(name: string): boolean {
+  if (name === "text" || name === "derived" || name === "pdf") return true;
+  if (!name.startsWith("text_") || name.length === 5) return false;
+  return /^[0-9]+$/.test(name.slice(5));
+}
+
+/** Clean an only path as the backend's cleanLocalPath does. */
+function cleanLocalOnlyPath(p: string): string | SourceError {
+  if (!p || p.includes("\\") || p.startsWith("/"))
+    return invalid("an only path must stay inside its feed");
+  const parts = p.split("/");
+  const out: string[] = [];
+  for (const part of parts) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      if (out.length === 0)
+        return invalid("an only path must stay inside its feed");
+      out.pop();
+      continue;
+    }
+    out.push(part);
+  }
+  if (out.length === 0)
+    return invalid("an only path must stay inside its feed");
+  return out.join("/");
+}
+
+/**
+ * Final stream names as the backend's localStreams builds them. A derived
+ * rule's named stream (or bare derived) counts only when includeDerived is on.
+ */
+export function localFilesStreamNames(
+  settings: LocalFilesConnectorConfig,
+): string[] | SourceError {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  const add = (name: string): SourceError | undefined => {
+    if (seen.has(name))
+      return invalid(`stream ${name} is used by more than one feed`);
+    seen.add(name);
+    names.push(name);
+    return undefined;
+  };
+  for (const feed of settings.feeds || []) {
+    const feedName = feed.name || "";
+    const buckets = feed.buckets || 1;
+    const named = new Map<string, boolean>();
+    const order: string[] = [];
+    let bareDerived = false;
+    for (const role of feed.roles || []) {
+      if (!role.stream) {
+        if (role.derived) bareDerived = true;
+        continue;
+      }
+      if (named.has(role.stream)) continue;
+      named.set(role.stream, !!role.derived);
+      order.push(role.stream);
+    }
+    for (const stream of order) {
+      if (named.get(stream) && !settings.includeDerived) continue;
+      const err = add(`${feedName}_${stream}`);
+      if (err) return err;
+    }
+    if (buckets <= 1) {
+      const err = add(`${feedName}_text`);
+      if (err) return err;
+    } else {
+      for (let b = 1; b <= buckets; b++) {
+        const err = add(`${feedName}_text_${b}`);
+        if (err) return err;
+      }
+    }
+    if (bareDerived && settings.includeDerived) {
+      const err = add(`${feedName}_derived`);
+      if (err) return err;
+    }
+  }
+  return names;
+}
+
+/**
+ * Whether next may replace a stored local_files config: only allowEmpty may
+ * differ (the backend's LocalFilesEdit).
+ */
+export function localFilesEdit(
+  current: LocalFilesConnectorConfig,
+  next: LocalFilesConnectorConfig,
+): SourceError | undefined {
+  const strip = (s: LocalFilesConnectorConfig) => {
+    const { allowEmpty: _, ...rest } = s;
+    return JSON.stringify(rest);
+  };
+  if (strip(current) !== strip(next))
+    return invalid(
+      "only allow_empty can change after a local files connector is created; create a new connector to change feeds, roles, streams, buckets, only or include_derived",
+    );
+  return undefined;
+}
+
+const LOCAL_FILES_TABLE: ConnectorTable = {
+  name: "files",
+  primaryKey: ["id"],
+  columns: [
+    { name: "id", type: "string" },
+    { name: "feed", type: "string" },
+    { name: "role", type: "string" },
+    { name: "relative_path", type: "string" },
+    { name: "bytes", type: "integer" },
+    { name: "modified_at", type: "string" },
+    { name: "content_sha256", type: "string" },
+    { name: "derived", type: "boolean" },
+  ],
+};
+
+// local_files Prepare: mirror explainLocalSettings; no credential.
+function prepareLocalFiles(
+  raw: Record<string, any>,
+  workspaceId: string,
+): Source | SourceError {
+  const feedsIn = Array.isArray(raw.feeds) ? raw.feeds : [];
+  if (!feedsIn.length) return invalid("name at least one feed");
+  const seenFeed = new Set<string>();
+  const feeds: LocalFilesFeed[] = [];
+  for (const f of feedsIn as LocalFilesFeed[]) {
+    const name = String(f.name || "").trim();
+    if (!LOCAL_FEED_NAME.test(name))
+      return invalid(`a feed name must match ${LOCAL_FEED_NAME}`);
+    if (seenFeed.has(name)) return invalid(`feed ${name} is named twice`);
+    seenFeed.add(name);
+    let buckets = Number(f.buckets || 0);
+    if (buckets === 0) buckets = 1;
+    if (buckets < 1 || buckets > 8)
+      return invalid(`feed ${name} buckets must be from 1 to 8`);
+    if (name === "missing") return refused(`feed missing has no folder`);
+    const roles: LocalFilesRole[] = [];
+    const streamDerived = new Map<string, boolean>();
+    for (const r of f.roles || []) {
+      const role = String(r.role || "").trim();
+      const match = String(r.match || "");
+      const stream = String(r.stream || "").trim();
+      const derived = !!r.derived;
+      if (!LOCAL_FEED_NAME.test(role))
+        return invalid(
+          `feed ${name} has a role name that must match ${LOCAL_FEED_NAME}`,
+        );
+      if (!match) return invalid(`feed ${name} role ${role} needs a match`);
+      // The backend refuses a malformed path.Match; the mock uses "[".
+      if (match === "[")
+        return invalid(
+          `feed ${name} role ${role} match "[" is not a path.Match pattern`,
+        );
+      if (stream) {
+        if (!LOCAL_STREAM_NAME.test(stream))
+          return invalid(
+            `feed ${name} stream "${stream}" must match ${LOCAL_STREAM_NAME}`,
+          );
+        if (reservedLocalStream(stream))
+          return invalid(`feed ${name} stream "${stream}" is reserved`);
+        if (streamDerived.has(stream) && streamDerived.get(stream) !== derived)
+          return invalid(
+            `feed ${name} stream ${stream} is used by both a derived rule and a rule that is not derived`,
+          );
+        streamDerived.set(stream, derived);
+      }
+      const entry: LocalFilesRole = { role, match };
+      if (stream) entry.stream = stream;
+      if (derived) entry.derived = true;
+      roles.push(entry);
+    }
+    const feed: LocalFilesFeed = { name, buckets };
+    if (roles.length) feed.roles = roles;
+    feeds.push(feed);
+  }
+  const includeDerived = !!raw.includeDerived;
+  const allowEmpty = !!raw.allowEmpty;
+  const only: LocalFilesOnly[] = [];
+  if (Array.isArray(raw.only) && raw.only.length) {
+    const onlyFeeds = new Set<string>();
+    for (const item of raw.only as LocalFilesOnly[]) {
+      const feed = String(item.feed || "");
+      if (!seenFeed.has(feed))
+        return invalid(
+          "only must name exactly this connector's feeds, no feed missing or extra",
+        );
+      const cleaned = cleanLocalOnlyPath(String(item.path || ""));
+      if (typeof cleaned !== "string") return cleaned;
+      only.push({ feed, path: cleaned });
+      onlyFeeds.add(feed);
+    }
+    if (onlyFeeds.size !== seenFeed.size)
+      return invalid(
+        "only must name exactly this connector's feeds, no feed missing or extra",
+      );
+  }
+  const settings: LocalFilesConnectorConfig = {
+    feeds,
+    includeDerived,
+    allowEmpty,
+    ...(only.length ? { only } : {}),
+  };
+  const streams = localFilesStreamNames(settings);
+  if (!Array.isArray(streams)) return streams;
+  return {
+    kind: "local_files",
+    settings: { localFiles: settings },
+    secret: "",
+    workspaceId,
+  };
+}
 
 // S3's Prepare: settings checked and normalised, the secret split off.
 function prepareS3(
@@ -3271,6 +3515,13 @@ const signedIn = (
  * the settings as the kind's Prepare does. API keys and S3 secrets are
  * trimmed; a database password is kept as sent.
  */
+/** The settings object for a kind under a ConnectorConfig (local_files → localFiles). */
+export function settingsOf(config: unknown, kind: ConnectorKindName): unknown {
+  const c = (config || {}) as Record<string, unknown>;
+  if (kind === "local_files") return c.localFiles ?? c.local_files;
+  return c[kind];
+}
+
 export function prepare(
   config: unknown,
   workspaceId: string,
@@ -3279,11 +3530,12 @@ export function prepare(
   // sign-in has (no Google subject; PostHog US Cloud only).
   signIn = false,
 ): Source | SourceError {
-  const c = (config || {}) as Partial<Record<ConnectorKindName, any>>;
-  const set = kinds.map((k) => k.name).filter((k) => c[k] !== undefined);
+  const set = kinds
+    .map((k) => k.name)
+    .filter((k) => settingsOf(config, k) !== undefined);
   if (set.length !== 1) return invalid("config is required");
   const kind = set[0]!,
-    raw = c[kind] || {};
+    raw = (settingsOf(config, kind) || {}) as any;
   switch (kind) {
     case "stripe": {
       if (signIn) return signedIn(kind, { stripe: {} }, workspaceId);
@@ -3528,6 +3780,8 @@ export function prepare(
     }
     case "s3":
       return prepareS3(raw, workspaceId);
+    case "local_files":
+      return prepareLocalFiles(raw, workspaceId);
     case "events": {
       // A description and a text field, each only when sent (null is not
       // sent, as protojson reads it), so an update that leaves one out
@@ -3562,6 +3816,19 @@ export function discover(
 ): { discovery: ConnectorDiscovery; settings: ConnectorConfig } | SourceError {
   const s = src.settings;
   if ("s3" in s) return discoverS3(src, s.s3);
+  if ("localFiles" in s) {
+    const feeds = s.localFiles.feeds || [];
+    const feed = feeds[0]?.name || "notes";
+    return {
+      discovery: {
+        tables: [LOCAL_FILES_TABLE],
+        warnings: [
+          `feed ${feed}: 3 candidate files, 1 left out (1 other_type)`,
+        ],
+      },
+      settings: s,
+    };
+  }
   // Nothing to dial: one table, events, keyed by the pieces' ids, whose
   // fields come with the first pieces.
   if ("events" in s)
@@ -3838,7 +4105,7 @@ export function discover(
 }
 
 export function hint(src: Source) {
-  if (src.kind === "events") return "";
+  if (src.kind === "events" || src.kind === "local_files") return "";
   // The key's service account and its key id's last four characters.
   if (src.kind === "google") {
     const k = serviceAccount(src.secret);
@@ -3877,6 +4144,13 @@ export function syncTables(src: Source): SyncedSnapshot[] | string {
   if ("code" in found) return found.message;
   const s = src.settings;
   if ("s3" in s) return syncS3(s.s3, found.discovery);
+  if ("localFiles" in s)
+    return [
+      {
+        ...LOCAL_FILES_TABLE,
+        rows: 2,
+      },
+    ];
   if ("posthog" in s && (s.posthog.eventDays || 30) > posthogRowLimitDays)
     return "table events has more than 2000000 rows; choose fewer tables";
   const db = "postgres" in s ? s.postgres : "mysql" in s ? s.mysql : undefined;

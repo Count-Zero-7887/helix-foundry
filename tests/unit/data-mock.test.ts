@@ -141,6 +141,7 @@ describe("connector kinds", () => {
       "postgres:true",
       "mysql:true",
       "s3:true",
+      "local_files:true",
       "events:true",
     ]);
     expect(kinds(GLOBEX)).toEqual([
@@ -159,6 +160,7 @@ describe("connector kinds", () => {
       "postgres:false",
       "mysql:false",
       "s3:false",
+      "local_files:true",
       "events:true",
     ]);
     setFoundryPlan(GLOBEX, "FOUNDRY_TIER_PRO");
@@ -2231,5 +2233,135 @@ describe("the S3 layout port", () => {
       { name: long, reason: "name too long" },
     ]);
     expect(names("é/données.csv")).toEqual(["é"]);
+  });
+});
+
+describe("local_files", () => {
+  const lf = (extra: object = {}) => ({
+    localFiles: {
+      feeds: [{ name: "notes", buckets: 1 }],
+      includeDerived: false,
+      allowEmpty: false,
+      ...extra,
+    },
+  });
+
+  it("lists the kind, tests with the files table and warning, and round-trips create", () => {
+    const listed = ok<{ kinds: { kind: string }[] }>(
+      call("GET", `${base()}/connector-kinds`),
+    ).kinds.map((k) => k.kind);
+    expect(listed).toContain("local_files");
+    const tested = ok<{
+      discovery: {
+        tables: { name: string; columns: unknown[] }[];
+        warnings: string[];
+      };
+      config: unknown;
+    }>(call("POST", `${base()}/connectors:test`, { config: lf() }));
+    expect(tested.discovery.tables).toEqual([
+      expect.objectContaining({
+        name: "files",
+        columns: expect.arrayContaining([
+          expect.objectContaining({ name: "id" }),
+          expect.objectContaining({ name: "feed" }),
+          expect.objectContaining({ name: "role" }),
+          expect.objectContaining({ name: "relative_path" }),
+          expect.objectContaining({ name: "bytes" }),
+          expect.objectContaining({ name: "modified_at" }),
+          expect.objectContaining({ name: "content_sha256" }),
+          expect.objectContaining({ name: "derived" }),
+        ]),
+      }),
+    ]);
+    expect(tested.discovery.warnings).toEqual([
+      "feed notes: 3 candidate files, 1 left out (1 other_type)",
+    ]);
+    const created = create(lf());
+    expect(created.kind).toBe("local_files");
+    expect(created.secretHint).toBe("");
+    expect(created.config).toEqual({
+      localFiles: {
+        feeds: [{ name: "notes", buckets: 1 }],
+        includeDerived: false,
+        allowEmpty: false,
+      },
+    });
+    const read = ok<{ connector: Connector }>(
+      call("GET", `${base()}/connectors/${created.id}`),
+    ).connector;
+    expect(read.config).toEqual(created.config);
+  });
+
+  it("refuses a missing feed folder and a bad path.Match", () => {
+    expect(
+      refusal(
+        call("POST", `${base()}/connectors:test`, {
+          config: {
+            localFiles: {
+              feeds: [{ name: "missing", buckets: 1 }],
+              includeDerived: false,
+              allowEmpty: false,
+            },
+          },
+        }),
+      ),
+    ).toEqual({ status: 400, message: "feed missing has no folder" });
+    expect(
+      refusal(
+        call("POST", `${base()}/connectors:test`, {
+          config: {
+            localFiles: {
+              feeds: [
+                {
+                  name: "notes",
+                  buckets: 1,
+                  roles: [{ role: "r", match: "[" }],
+                },
+              ],
+              includeDerived: false,
+              allowEmpty: false,
+            },
+          },
+        }),
+      ).message,
+    ).toBe('feed notes role r match "[" is not a path.Match pattern');
+  });
+
+  it("refuses an update that changes anything but allowEmpty", () => {
+    const c = create(lf());
+    const refused = refusal(
+      call("PATCH", `${base()}/connectors/${c.id}`, {
+        config: {
+          localFiles: {
+            feeds: [{ name: "ideas", buckets: 1 }],
+            includeDerived: false,
+            allowEmpty: false,
+          },
+        },
+      }),
+    );
+    expect(refused.message).toMatch(/only allow_empty can change/);
+    const read = ok<{ connector: Connector }>(
+      call("GET", `${base()}/connectors/${c.id}`),
+    ).connector;
+    expect(read.config).toEqual(c.config);
+    const saved = ok<{ connector: Connector }>(
+      call("PATCH", `${base()}/connectors/${c.id}`, {
+        config: {
+          localFiles: {
+            feeds: [{ name: "notes", buckets: 1 }],
+            includeDerived: false,
+            allowEmpty: true,
+          },
+        },
+      }),
+    ).connector;
+    expect(saved.config).toEqual({
+      localFiles: {
+        feeds: [{ name: "notes", buckets: 1 }],
+        includeDerived: false,
+        allowEmpty: true,
+      },
+    });
   });
 });

@@ -119,14 +119,18 @@ function details(
   const config = c.config,
     items: KeyValueItem[] = [
       { label: "Connector", value: connectorLabel(c.kind) },
-      c.account
-        ? { label: "Access", value: accountLine(c) }
-        : readsThroughApp(c)
-          ? {
-              label: "Access",
-              value: `Helix Foundry’s Slack app in ${c.slackStatus!.teamName || "Slack"}`,
-            }
-          : { label: "Credential", value: c.secretHint, mono: true },
+      ...(c.kind === "local_files"
+        ? []
+        : [
+            c.account
+              ? { label: "Access", value: accountLine(c) }
+              : readsThroughApp(c)
+                ? {
+                    label: "Access",
+                    value: `Helix Foundry’s Slack app in ${c.slackStatus!.teamName || "Slack"}`,
+                  }
+                : { label: "Credential", value: c.secretHint, mono: true },
+          ]),
     ];
   if (c.account && c.kind === "github")
     items.push({
@@ -244,6 +248,31 @@ function details(
       {
         label: "Tables",
         value: s.tables?.length ? s.tables.join(", ") : "Every table",
+      },
+    );
+  }
+  if (config && "localFiles" in config) {
+    const lf = config.localFiles;
+    for (const feed of lf.feeds || []) {
+      items.push({
+        label: `Feed ${feed.name}`,
+        value: `${feed.buckets || 1} bucket${(feed.buckets || 1) === 1 ? "" : "s"}, ${(feed.roles || []).length} rule${(feed.roles || []).length === 1 ? "" : "s"}`,
+      });
+    }
+    items.push(
+      {
+        label: "Tool-made files",
+        value: lf.includeDerived ? "Included" : "Left out",
+      },
+      {
+        label: "Empty folder",
+        value: lf.allowEmpty ? "Allowed" : "Not allowed",
+      },
+      {
+        label: "Only these files",
+        value: lf.only?.length
+          ? `${lf.only.length} file${lf.only.length === 1 ? "" : "s"}`
+          : "Every eligible file",
       },
     );
   }

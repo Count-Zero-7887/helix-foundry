@@ -1662,3 +1662,20 @@ test("opens a connector's form from a link to its workspace", async ({
     page.getByRole("button", { name: "Workspace: Acme" }),
   ).toBeVisible();
 });
+
+test("does not offer local files on a hosted site", async ({ page }) => {
+  await signIn(page);
+  await openPicker(page);
+  await expect(
+    dialog(page).getByRole("button", { name: "Local files", exact: true }),
+  ).toHaveCount(0);
+  await dialog(page).getByRole("button", { name: "Close" }).click();
+  await page.goto("/data?add=local_files");
+  await expect(dialog(page)).toHaveAttribute(
+    "aria-label",
+    "Where is your data?",
+  );
+  await expect(
+    dialog(page).getByRole("button", { name: "Local files", exact: true }),
+  ).toHaveCount(0);
+});
