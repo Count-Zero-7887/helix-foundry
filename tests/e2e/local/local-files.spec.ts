@@ -66,7 +66,9 @@ test("adds a connector, tests it, saves, and edits only allow empty", async ({
     .getByRole("button", { name: /^Open / })
     .click();
   await expect(page).toHaveURL(/\/data\/connections\//);
-  await expect(page.getByRole("heading", { level: 1, name: "notes" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { level: 1, name: "notes" }),
+  ).toBeVisible();
   await expect(
     page
       .locator(".hf-kv-row")
