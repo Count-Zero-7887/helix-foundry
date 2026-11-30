@@ -6,13 +6,20 @@
 //   - a throwaway GROK home (HOME) with an empty config: no owner MCP
 //     servers, plugins, skills, hooks or memory. Auth stays at the person's
 //     real ~/.grok/auth.json via GROK_AUTH_PATH (the path only; unread);
-//   - an agent profile with tools: [] so built-in shell, file and web tools
-//     are off; Foundry's MCP server is passed on session/new as foundry;
-//   - the session's MCP server list must settle as exactly foundry before a
-//     prompt, and any later `_x.ai/mcp/server_status` for another server
-//     cancels the turn;
+//   - an agent profile whose tools list is exactly search_tool and use_tool
+//     (the real CLI's MCP lookup/call tools). tools: [] does not remove
+//     built-ins on the real CLI; a non-empty curated list does. Also
+//     --disable-web-search, --no-subagents, --disallowed-tools for common
+//     file/shell/web built-ins, and agent --no-leader. The tool_call guard
+//     remains the backstop if a built-in is still called. --sandbox is not
+//     set: read-only refuses to start on some hosts (docker.sock outside
+//     the deny list);
+//   - Foundry's MCP server is passed on session/new as foundry; the session's
+//     MCP list must settle as exactly foundry before a prompt, and any later
+//     `_x.ai/mcp/server_status` for another server cancels the turn;
 //   - a permission is allowed only when the CLI's tool is use_tool
-//     (`_meta["x.ai/tool"].name`) and its tool_name starts with foundry__;
+//     (`_meta["x.ai/tool"].name`) and its tool_name starts with foundry__,
+//     and only as allow-once (never always-allow);
 //     a tool_call update that is not that (aside from search_tool, which
 //     the real CLI uses to find Foundry's tools) cancels the turn;
 //   - the workspace's model via `grok agent -m` and session/set_config_option,
@@ -53,13 +60,37 @@ const SETTLE_MS = 250;
 
 const STDERR_KEPT = 4096;
 
-/** The agent profile a turn writes: no built-in tools. */
+/**
+ * Built-in tools the turn also names on --disallowed-tools (belt-and-suspenders).
+ * The real gate is the agent profile's tools: [search_tool, use_tool].
+ */
+const DISALLOWED_BUILTINS = [
+  "read_file",
+  "run_terminal_cmd",
+  "run_terminal_command",
+  "list_dir",
+  "grep",
+  "search_replace",
+  "spawn_subagent",
+  "task",
+  "scheduler_create",
+  "workflow",
+  "web_search",
+  "web_fetch",
+].join(",");
+
+/**
+ * The agent profile a turn writes. A curated tools list of search_tool and
+ * use_tool is what the real CLI honours for removing built-ins; tools: [] is not.
+ */
 const AGENT_PROFILE = `---
 name: foundry-turn
 description: Foundry Assistant turn
 prompt_mode: full
 permission_mode: default
-tools: []
+tools:
+  - search_tool
+  - use_tool
 ---
 
 You are Foundry's Assistant. Use only Foundry's MCP tools.
@@ -591,7 +622,10 @@ function foundryServer(mcpURL: string, token: string) {
   };
 }
 
-/** Allow only Foundry MCP use_tool; deny when the server field is missing. */
+/**
+ * Allow only Foundry MCP use_tool, and only as allow-once. Never pick an
+ * always-* option (the real CLI offers always-allow first).
+ */
 export function allowFoundry(params: unknown): unknown {
   const options =
     (
@@ -601,13 +635,21 @@ export function allowFoundry(params: unknown): unknown {
     )?.options ?? [];
   const idOf = (o: { optionId?: string; id?: string; name?: string }) =>
     String(o.optionId ?? o.id ?? o.name ?? "");
-  const pick = (re: RegExp) => options.find((o) => re.test(idOf(o)));
-  const allow = isFoundryPermission(params);
-  const chosen = allow
-    ? pick(/allow|approve|accept/i)
-    : pick(/reject|deny|cancel/i);
-  return chosen
-    ? { outcome: { outcome: "selected", optionId: idOf(chosen) } }
+  const byId = (id: string) => options.find((o) => idOf(o) === id);
+  if (isFoundryPermission(params)) {
+    const once = byId("allow-once");
+    return once
+      ? { outcome: { outcome: "selected", optionId: "allow-once" } }
+      : { outcome: { outcome: "cancelled" } };
+  }
+  const reject =
+    byId("reject-once") ??
+    options.find((o) => {
+      const id = idOf(o);
+      return /reject|deny|cancel/i.test(id) && !/always/i.test(id);
+    });
+  return reject
+    ? { outcome: { outcome: "selected", optionId: idOf(reject) } }
     : { outcome: { outcome: "cancelled" } };
 }
 
@@ -782,10 +824,17 @@ export function grokCli(bin: string, env: NodeJS.ProcessEnv): GrokCli {
     async run(turn, ctx, report): Promise<Ran> {
       const prepared = await prepareHome(tmpdir());
       const turnEnv = grokTurnEnv(env, prepared.home, authPath);
-      // --disable-web-search is a top-level grok flag, not an agent option.
+      // Top-level: web search off, subagents off, disallowed built-ins.
+      // Agent: --no-leader so this stdio session is not a shared leader.
+      // Built-in removal is primarily the profile tools list (search_tool,
+      // use_tool); --sandbox is omitted (read-only can refuse to start).
       const argv = [
         "--disable-web-search",
+        "--no-subagents",
+        "--disallowed-tools",
+        DISALLOWED_BUILTINS,
         "agent",
+        "--no-leader",
         "--agent-profile",
         prepared.profile,
         ...(turn.model ? ["-m", turn.model] : []),

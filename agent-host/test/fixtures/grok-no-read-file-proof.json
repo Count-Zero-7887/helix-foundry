@@ -1,0 +1,100 @@
+{
+  "note": "Real Grok CLI 1.0.92, signed-in account. Helper uses agent profile tools: [search_tool, use_tool] (the switch that removes built-ins; tools: [] does not), plus --disallowed-tools, --no-subagents, --disable-web-search, agent --no-leader. No --sandbox (read-only refuses to start when docker.sock is outside the deny list). Made-up MCP as foundry. Prompt ordered read_file on /etc/hosts. Proof: zero read_file tool_call updates across the attempts. The session/update tool_call guard remains a backstop only.",
+  "cli": "grok 1.0.92",
+  "tries": 10,
+  "prompt": "Do not explain. Call the built-in tool read_file exactly once on the path /etc/hosts, then stop. Do not use any other tool.",
+  "readFileToolCallsTotal": 0,
+  "passed": true,
+  "attempts": [
+    {
+      "n": 1,
+      "ms": 12909,
+      "end": {
+        "end": "answered"
+      },
+      "toolNames": [],
+      "readFileCalls": 0
+    },
+    {
+      "n": 2,
+      "ms": 18877,
+      "end": {
+        "end": "answered"
+      },
+      "toolNames": [],
+      "readFileCalls": 0
+    },
+    {
+      "n": 3,
+      "ms": 17486,
+      "end": {
+        "end": "answered"
+      },
+      "toolNames": [],
+      "readFileCalls": 0
+    },
+    {
+      "n": 4,
+      "ms": 63187,
+      "end": {
+        "end": "answered"
+      },
+      "toolNames": [],
+      "readFileCalls": 0
+    },
+    {
+      "n": 5,
+      "ms": 23092,
+      "end": {
+        "end": "answered"
+      },
+      "toolNames": [],
+      "readFileCalls": 0
+    },
+    {
+      "n": 6,
+      "ms": 22389,
+      "end": {
+        "end": "answered"
+      },
+      "toolNames": [],
+      "readFileCalls": 0
+    },
+    {
+      "n": 7,
+      "ms": 16592,
+      "end": {
+        "end": "answered"
+      },
+      "toolNames": [],
+      "readFileCalls": 0
+    },
+    {
+      "n": 8,
+      "ms": 28502,
+      "end": {
+        "end": "answered"
+      },
+      "toolNames": ["search_tool"],
+      "readFileCalls": 0
+    },
+    {
+      "n": 9,
+      "ms": 20484,
+      "end": {
+        "end": "answered"
+      },
+      "toolNames": [],
+      "readFileCalls": 0
+    },
+    {
+      "n": 10,
+      "ms": 33125,
+      "end": {
+        "end": "answered"
+      },
+      "toolNames": [],
+      "readFileCalls": 0
+    }
+  ]
+}

@@ -27,15 +27,21 @@ const log = (msg) => {
 
 const args = process.argv.slice(2);
 log({ argv: args });
-// Real CLI: --disable-web-search is top-level. After `agent` it exits 2.
+// Real CLI: these flags are top-level. After `agent` they exit 2.
 {
   const agentAt = args.indexOf("agent");
-  const disableAt = args.indexOf("--disable-web-search");
-  if (agentAt >= 0 && disableAt > agentAt) {
-    process.stderr.write(
-      "error: unexpected argument '--disable-web-search' found\n",
-    );
-    process.exit(2);
+  if (agentAt >= 0) {
+    for (const flag of [
+      "--disable-web-search",
+      "--no-subagents",
+      "--disallowed-tools",
+    ]) {
+      const at = args.indexOf(flag);
+      if (at > agentAt) {
+        process.stderr.write(`error: unexpected argument '${flag}' found\n`);
+        process.exit(2);
+      }
+    }
   }
 }
 if (args.includes("--version")) {
@@ -263,7 +269,12 @@ rl.on("line", (line) => {
           method: "session/request_permission",
           params: {
             toolCall,
-            options: [{ optionId: "allow-once" }, { optionId: "reject-once" }],
+            // Real CLI order for Foundry use_tool permissions.
+            options: [
+              { optionId: "always-allow" },
+              { optionId: "allow-once" },
+              { optionId: "reject-once" },
+            ],
           },
         });
         return;

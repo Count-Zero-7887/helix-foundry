@@ -136,7 +136,12 @@ describe("grok account", () => {
         },
         _meta: { "x.ai/tool": { name: "use_tool" } },
       },
-      options: [{ optionId: "allow-once" }, { optionId: "reject-once" }],
+      // Real CLI order: always-allow first.
+      options: [
+        { optionId: "always-allow" },
+        { optionId: "allow-once" },
+        { optionId: "reject-once" },
+      ],
     };
     assert.equal(isFoundryPermission(foundryUse), true);
     assert.equal(foundryServerOf(foundryUse), "foundry");
@@ -144,6 +149,7 @@ describe("grok account", () => {
       (allowFoundry(foundryUse) as { outcome: { optionId: string } }).outcome
         .optionId,
       "allow-once",
+      "must pick allow-once, never always-allow",
     );
     // A shell that forges tool_name in its arguments must not be allowed.
     const forged = {
@@ -408,7 +414,7 @@ describe("grok turns", () => {
     );
   });
 
-  it("passes --disable-web-search before agent on the CLI arguments", async () => {
+  it("passes top-level tool gates before agent on the CLI arguments", async () => {
     const dir = await mkdtemp(join(tmpdir(), "grok-web-"));
     const log = join(dir, "acp.log");
     const ran = await grokCli(FAKE, {
@@ -437,17 +443,71 @@ describe("grok turns", () => {
       .map((l) => JSON.parse(l));
     const start = lines.find((l) => Array.isArray(l.argv));
     assert.ok(start, "stand-in records argv");
-    const disableAt = start.argv.indexOf("--disable-web-search");
     const agentAt = start.argv.indexOf("agent");
-    assert.ok(
-      disableAt >= 0,
-      `--disable-web-search in ${JSON.stringify(start.argv)}`,
-    );
     assert.ok(agentAt >= 0, `agent in ${JSON.stringify(start.argv)}`);
+    for (const flag of [
+      "--disable-web-search",
+      "--no-subagents",
+      "--disallowed-tools",
+    ]) {
+      const at = start.argv.indexOf(flag);
+      assert.ok(at >= 0, `${flag} in ${JSON.stringify(start.argv)}`);
+      assert.ok(
+        at < agentAt,
+        `${flag} must come before agent: ${JSON.stringify(start.argv)}`,
+      );
+    }
+    const noLeaderAt = start.argv.indexOf("--no-leader");
     assert.ok(
-      disableAt < agentAt,
-      `--disable-web-search must come before agent: ${JSON.stringify(start.argv)}`,
+      noLeaderAt > agentAt,
+      `--no-leader after agent: ${JSON.stringify(start.argv)}`,
     );
+  });
+
+  it("picks allow-once when always-allow is offered first", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "grok-once-"));
+    const log = join(dir, "acp.log");
+    await grokCli(FAKE, {
+      ...process.env,
+      FAKE_GROK_SERVERS: "foundry",
+      FAKE_GROK_HONOR_M: "1",
+      FAKE_GROK_ASK: JSON.stringify({
+        title: "foundry__helix_foundry_ping",
+        rawInput: {
+          variant: "UseTool",
+          tool_name: "foundry__helix_foundry_ping",
+          tool_input: {},
+        },
+        _meta: { "x.ai/tool": { name: "use_tool" } },
+      }),
+      FAKE_GROK_LOG: log,
+    }).run(
+      turn,
+      {
+        cwd: dir,
+        mcpURL: "http://127.0.0.1/mcp",
+        abort: new AbortController(),
+      },
+      {
+        delta() {},
+        said() {
+          return Promise.resolve();
+        },
+      },
+    );
+    const lines = (await readFile(log, "utf8"))
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    const ask = lines.find(
+      (l) => l.out?.method === "session/request_permission",
+    );
+    assert.deepEqual(
+      ask?.out?.params?.options?.map((o: { optionId: string }) => o.optionId),
+      ["always-allow", "allow-once", "reject-once"],
+    );
+    const decision = lines.find((l) => l.in?.id === 9001);
+    assert.equal(decision.in.result.outcome.optionId, "allow-once");
   });
 
   it("rejects --disable-web-search after agent like the real CLI", async () => {
