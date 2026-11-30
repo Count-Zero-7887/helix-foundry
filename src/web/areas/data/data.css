@@ -997,3 +997,70 @@
 .dc-request .hf-form-actions {
   margin-top: var(--hf-space-3);
 }
+
+/* Local files form (local-files-form.tsx). */
+.dc-local-feeds {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.dc-local-feeds-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.dc-local-feed {
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--hf-border);
+  border-radius: var(--hf-radius);
+}
+.dc-local-feed-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-start;
+}
+.dc-local-feed-row > label {
+  flex: 1 1 8rem;
+  min-width: 0;
+}
+.dc-local-roles {
+  margin-top: 10px;
+}
+.dc-local-roles > summary,
+.dc-local-only > summary {
+  cursor: pointer;
+  color: var(--hf-muted);
+  font-size: var(--hf-text-sm);
+}
+.dc-local-role {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  gap: 8px 12px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--hf-border);
+  align-items: start;
+}
+.dc-local-switch {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.dc-local-switch > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dc-local-switch small {
+  display: block;
+}
+.dc-local-only {
+  margin: 0;
+}
+.dc-local-only textarea {
+  margin-top: 6px;
+  width: 100%;
+}
