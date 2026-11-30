@@ -127,6 +127,7 @@ All of these are known from the listing, so the dry run and the sync give every 
 - `contract/`, only as `pnpm contract:sync` rewrites it
 - `local/README.md`, the "Source mounts (local files)" section only
 - if C5 has merged: `src/shared/wfe.ts`, `src/web/areas/data/local-files.ts`, `src/web/areas/data/local-files-form.tsx`, `src/web/areas/data/connection-guides.tsx`, `mock/routes/data-sources.ts`, `mock/routes/data.ts`, `tests/unit/local-files.test.ts`, `tests/unit/data-mock.test.ts`, `tests/e2e/local/local-files.spec.ts`
+- if C5 has merged: `src/web/areas/data/connection-form.tsx`, the two checks that decide whether the form's own problems stop Test and Save, and nothing else in that file (added at review, see the end)
 
 Name every generated file that changed. If you need another file, stop and say so in the pull request.
 
@@ -169,6 +170,7 @@ In tests 23 to 25, wherever the sync finishes, run the dry run and then the sync
 27. A connector created through the form's logic with `pdfBuckets` 2 on a feed: the config sent holds it, and the mock gives that feed both PDF sets.
 28. An edit that changes only `allowEmpty` sends `pdfBuckets` back unchanged.
 29. Problems: `pdfBuckets` below 0 and above 8, and a rule `stream` of `pdf_1` on a feed whose `pdfBuckets` is 2.
+30. In the browser spec: with a feed named and "PDF streams" set to `9`, Test shows the form's own message under that field and sends no test call. The same with `two`. Then with `2`, Test goes through. And with `9`, "Connect and sync" creates nothing.
 
 ## Rules
 
@@ -225,3 +227,7 @@ Second revision, 2026-11-29:
 Third revision, 2026-11-29, one clarification:
 
 - Tests 23 to 25 compared the dry run's counts with the sync's in every case. In test 25's second case the sync fails in preflight and writes no per-feed counts. The comparison now applies only where the sync finishes, and that case asserts the warning line and the failed pass.
+
+Fourth revision, 2026-11-29, at review of `be99fabd`:
+
+- The form's checks before Test and Save live in `src/web/areas/data/connection-form.tsx`, which this brief did not allow. They list the fields that stop a Test or a Save one by one, and "PDF streams" is not on the list. So a wrong entry there is never caught by the form: `two` is sent as 0 and the connector is created with PDFs off, which cannot be changed afterwards. That file is now allowed, for those two checks only, and test 30 is added.
