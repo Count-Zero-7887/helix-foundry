@@ -1,6 +1,6 @@
 # C7. Outlook mail, through a read-only Microsoft 365 gateway
 
-**Status:** revised once after review, and waiting for a look at the revision. Not ready to start. **Size:** large. **Targets:** `release-0.1`. **Order:** needs C1, which is merged. C8 (Teams) follows it and reuses its gateway client. See "What changed in this brief" at the end.
+**Status:** revised twice after review, and waiting for a look at the second revision. Not ready to start. **Size:** large. **Targets:** `release-0.1`. **Order:** needs C1, which is merged. C8 (Teams) follows it and reuses its gateway client. See "What changed in this brief" at the end.
 
 ## Why
 
@@ -22,7 +22,7 @@ From the outside, the gateway is one HTTPS address. Its full address, path inclu
   "path": "/me/mailFolders/inbox/messages",
   "query": { "$select": "id,subject", "$top": "50" },
   "headers": {
-    "Prefer": "IdType=\"ImmutableId\", outlook.body-content-type=\"text\""
+    "Prefer": "IdType=\"ImmutableId\""
   },
   "cred": "outlook"
 }
@@ -39,7 +39,7 @@ What the gateway does with a request, read from its validation step:
 - A refusal by the gateway comes back with `status` 403 and `body.error.code` `blocked_by_gateway`, or `status` 400 and `bad_path` or `bad_query`.
 - An address the gateway does not know, or a gateway that is switched off, answers with an HTTP 404 from n8n itself, not a JSON answer.
 
-The connector sends `GET` and nothing else, and one header and nothing else: `Prefer`, with exactly the value above. `IdType="ImmutableId"` makes Graph's message ids stay the same when a message moves between folders. `outlook.body-content-type="text"` asks for bodies as plain text.
+The connector sends `GET` and nothing else, and one header and nothing else: `Prefer`, with exactly the value above. `IdType="ImmutableId"` makes Graph's message ids stay the same when a message moves between folders. Bodies are not asked for as plain text: Graph's own conversion to text loses where a quotation starts and ends, so bodies come as Graph keeps them, usually HTML, and the connector converts them itself (see "The text").
 
 ## The secret
 
@@ -96,7 +96,9 @@ All `GET`, all with `cred` `outlook` and the one `Prefer` header. Each `$select`
 - **The immutable id** is kept in the row as `graph_id`, for citation and for finding the message again.
 - **A message moved** between two chosen folders keeps its key: its row's `folder` changes and its document is updated in place.
 - **A copy** is a different message at Graph, with its own id, and gets its own row.
-- **The same message twice in one read**, from two pages or two folders while it moves, gives one row and one document offer. Keep the version whose `lastModifiedDateTime` is later. If both are equal, keep the one whose rendered document has the greater SHA-256, so the choice does not depend on order. `changeKey` is treated as opaque text and never compared.
+- **The same message twice in one read**, from two pages or two folders while it moves, gives one row and one document offer. Keep the copy whose `lastModifiedDateTime` is later. If both are equal, keep the one whose rendered document has the greater SHA-256, so the choice does not depend on order. `changeKey` is treated as opaque text and never compared.
+- **An older copy in a later read.** The document's version starts with the message's `lastModifiedDateTime` (see "A document"), so what the stream holds says which copy it last accepted, across restarts. Before a change read writes a message's row, its attachment rows or its document, it asks `Held` for the version the stream holds under that key. When the held time is later than this copy's, or the same with a greater or equal SHA-256, the change read writes nothing for that message: no row, no attachment change, no `Want`, no `Put`. A held version that does not parse in this form counts as older. A full read takes what the source lists now as the truth and does not apply this rule; it is the reconciliation.
+- **A move seen in neither folder.** A full read lists one folder after another. A message moved, while it pages, from a folder not yet listed into one already listed appears in neither listing. That full read removes its row and document. The change read after it lists the message again, because a move changes `lastModifiedDateTime`, and it comes back under the same key in its new folder.
 
 ## Reading
 
@@ -106,8 +108,9 @@ The kind is a `PassKind` and a `ChangeReader`, in the manner of `granola.go` and
 - **A full read** lists every chosen folder in full, counts what is eligible in each stream, and only then writes rows and offers documents. A stream over the deployment's cap fails the sync before any row is written or any document offered.
 - **Eligible** means: not a draft, and received at or after `since`. The same rule in a full read, a change read and the dry run.
 - **A change read** uses a time cursor, as Granola's does: one time for the connector, taken by `Start` before the full read, and moved back by `ChangeOverlap` when used. It upserts what changed. It cannot see a deletion or a move out of the chosen folders.
+- **The cap on a change read.** Foundry lets a change read go over a stream's cap until the next full read, but this kind's full read fails over the cap, so going over would only move the failure to the next full read. Instead: the cursor also carries, for each stream, how many documents it holds after the last committed read. A change read lists all its pages before it writes anything. For each stream it counts the eligible keys it would add, those `Held` does not know. When the held count plus the new keys would pass the cap, the change read writes no row and offers no document, and returns `ErrCursorExpired`, so the sync reads in full. The full read counts exactly, deletions included: it succeeds if they made room and fails over the cap if not. A key the stream already holds never counts as new, so a changed message is never refused at the cap. A successful change read stores the count plus the keys it added.
 - **The cursor moves** only when every call of that change read succeeded. Any failure leaves it where it was.
-- **Deletions and moves out** are found by the next full read, which Foundry runs on the plan's reconcile interval: every 24 hours on the shipped local plan. The README says how stale a deletion may be, and the dry run names the time of the last successful full read.
+- **Deletions and moves out** are found by the next successful full read. On the shipped local plan a full read becomes due 24 hours after the last one. A connector that is paused, or whose full reads fail, keeps a deleted message until a full read succeeds. The README says so, and says where to look: the `messages` table's last full read, `reconciled_at` on the stored connector's synced tables. The dry run does not report it: the test call is given only a workspace and proposed settings, not a stored connector.
 - **A settings edit forces a full read.** The cursor carries a digest of `folders`, `since` and `attachments`. A change read whose digest differs returns `ErrCursorExpired`, so the next sync reads in full: an earlier `since` backfills, a folder dropped loses its messages, and the attachment switch takes effect on every row.
 - **A folder Graph refuses** (401, 403 or 404) makes the whole sync fail. It never counts as an empty folder, so nothing is removed because access was lost.
 - **Drafts** get no row and no document.
@@ -151,20 +154,21 @@ We can deliver on Friday.
 ```
 
 - `ExternalID`: the key. `Title`: the subject, or `(no subject)`. `At`: `sentDateTime`. `URL`: `webLink` when it starts with `https://`, else empty.
-- `Version`: `2|` then `a` or `n` for the attachment switch, `|`, and the SHA-256 of the rendered text. A change in what is rendered changes the version even when `changeKey` does not.
+- `Version`: `3|`, then `lastModifiedDateTime` in UTC as `20060102T150405.000000Z`, `|`, `a` or `n` for the attachment switch, `|`, and the lowercase hex SHA-256 of the rendered text. A change in what is rendered changes the version even when `changeKey` does not. A new time with the same text only updates the stored document's details: Foundry keeps the document and its text when the text's hash is unchanged.
 - The header lines appear in that order and only when they have a value. `Attachments` lists the non-inline attachments' names, types and sizes, never contents.
 - **`Source`** names the internet message id. A message that has neither an internet message id nor a `webLink` reads `Source: Outlook message, key <key>`, so it can still be cited and found in the table.
 
 **The text.**
 
-- **Authored text known**: `uniqueBody` has content after trimming, and is not only quoted lines (every non-blank line starting with `>`). Its text follows the header. The row's `authored_text` is `known`.
-- **Authored text unknown**: otherwise. After the header comes the line `The source does not give this message's own words apart from any quoted earlier messages.` Then, when `body` has content, the line `Full text as received, which may quote earlier messages not written by the sender:` and `body`'s text. The row's `authored_text` is `unknown`.
-- A body that comes back as HTML in spite of the header is turned into plain text with `golang.org/x/net/html`, already a module of the backend: block elements end lines, links keep their text and their address in brackets, and scripts, styles and comments are dropped. Whitespace runs collapse.
+- **Converting.** A body whose `contentType` is `html` is turned into plain text with `golang.org/x/net/html`, already a module of the backend: block elements end lines, links keep their text and their address in brackets, and scripts, styles and comments are dropped. Whitespace runs collapse. A body whose `contentType` is `text` is used as it is.
+- **Quoted parts are found before converting.** In HTML: the text inside a `<blockquote>`; and an element whose `id` is `divRplyFwdMsg` or whose `class` includes `gmail_quote`, with everything after it in the document. In plain text: lines that start with `>`. Everything else is authored.
+- **Authored text known**: `uniqueBody` has authored text after trimming. That text follows the header. When `uniqueBody` also has quoted parts, they follow under the line `Quoted in this message, not written by the sender:`. The row's `authored_text` is `known`.
+- **Authored text unknown**: otherwise, including a `uniqueBody` that is only quoted parts. After the header comes the line `The source does not give this message's own words apart from any quoted earlier messages.` Then, when `body` has content, the line `Full text as received, which may quote earlier messages not written by the sender:` and `body`'s text. The row's `authored_text` is `unknown`.
 - A message whose text is empty still gets a document with its header.
 
 ## Discover, and the test call
 
-`Discover` with `ForSync` false is a dry run, as C4 made it for local files. It checks the account first. Then, for each folder, it pages that folder with the full read's filter and `$select=id,isDraft,receivedDateTime`, applies the same eligibility rule, and gives one line: `folder <alias>: <n> messages since <date>`, and one line for each stream: `stream <name>: <n> messages`. Then a `a sync would stop:` line for each thing that would: a stream over the cap, an account that is not the stored one. Then `last full read: <time>` or `last full read: never`. It reads no subject, body or address, and no folder's display name.
+`Discover` with `ForSync` false is a dry run, as C4 made it for local files. It checks the account first. Then, for each folder, it pages that folder with the full read's filter and `$select=id,isDraft,receivedDateTime`, applies the same eligibility rule, and gives one line: `folder <alias>: <n> messages since <date>`, and one line for each stream: `stream <name>: <n> messages`. Then a `a sync would stop:` line for each thing that would: a stream over the cap, an account that is not the stored one. It reads no subject, body or address, and no folder's display name.
 
 With `ForSync` true it checks the account and the folders and nothing more.
 
@@ -212,7 +216,7 @@ The secret, the settings and the account:
 3. The hint is the scheme and host only.
 4. An edit that changes `folders`, `since` or `attachments` is accepted. One that changes `buckets` or `account` is refused.
 5. A different account: `/me` answers with another id. On a sync, on an edit and on a new key, exactly one request is made, the sync or edit is refused, and the stored settings, key, cursor, rows and documents are as they were.
-6. Every request the stand-in records is a `POST` whose `method` is `GET`, whose `cred` is `outlook`, whose only header is `Prefer` with exactly this brief's value, and whose path is one of the four calls. Across the whole suite.
+6. Every request the stand-in records is a `POST` whose `method` is `GET`, whose `cred` is `outlook`, whose only header is `Prefer` with exactly `IdType="ImmutableId"`, and whose path is one of the four calls. Across the whole suite.
 
 Reading:
 
@@ -223,20 +227,20 @@ Reading:
 11. A change read: only `lastModifiedDateTime` is filtered, with no `$orderby`; a message received before `since` is dropped; the cursor moves after the read succeeds, and not after one that fails part way.
 12. The stand-in returns Graph's error for a filter on one property with a sort on another, and the connector never sends one.
 13. A move out of the chosen folders and a deletion: each keeps its row until the next full read, which removes it.
-14. A move between two chosen folders while a full read is paging: one row, one document, the new folder.
-15. A copy, and the same message delivered in two pages: the copy is its own row; the repeat is one. An older version arriving after a newer one does not replace it.
+14. A move between two chosen folders while a full read is paging, `inbox` listed before `sentitems`. From `inbox`, after it was listed, into `sentitems`: the message is seen twice, and gives one row and one document, in `sentitems`. From `sentitems`, before it was listed, into `inbox`: the message is seen in neither, and that full read removes it; the change read after it brings it back under the same key, in `inbox`, with the same text.
+15. A copy, and the same message delivered in two pages: the copy is its own row; the repeat is one. An older copy after a newer one in the same read does not replace it. Across a restart: a change read commits a newer copy with a changed attachment set; a new syncer, from the stored state, runs a change read whose overlap page returns only the older copy. Read back: the newer row, the newer attachment rows and the newer document, with no `Put`, no update and no replacement. The same with equal times and the older copy's text hashing lower.
 16. A denied folder: Graph answers 403 for one of two folders. The sync fails, and nothing from either folder is removed.
 17. Drafts: no row, no document, and not counted in the dry run.
 18. Paging: three pages through `@odata.nextLink`, its token passed on unchanged. Every message is read once. A link at another host, another path, with another `$select`, or already followed, is refused. The same for the attachment list.
-19. An interrupted full read: a page fails after a batch of documents was published. No snapshot is published, nothing is removed, the cursor does not move, and the next sync converges with no duplicate.
+19. An interrupted full read: a page fails after a batch of documents was published. No snapshot is published, nothing is removed, the cursor does not move, `reconciled_at` of the `messages` table is as it was, and the next sync converges with no duplicate and moves `reconciled_at`.
 20. Buckets: with 2, two streams, and each message lands in the same one on every sync. The dry run's per-stream counts match the sync's.
-21. The cap: with a deployment cap set below a stream's eligible count, the sync fails before any row is written or any document offered, and the dry run says so.
-22. Settings edits: `since` moved earlier backfills on the next sync; a folder dropped loses its messages; turning `attachments` off removes every attachment row and every document's `Attachments` line, though no `changeKey` changed.
+21. The cap: with a deployment cap set below a stream's eligible count, the sync fails before any row is written or any document offered, and the dry run says so. On a change read: fill a stream to the cap with a full read, then return one new eligible message in a change read. No row is written, no document offered, the full read that follows fails over the cap, and the stored cursor is as it was. A change read at the same cap that returns only an edited message the stream holds succeeds. With a held message deleted at the source first, the same new message gets in through the full read.
+22. Settings edits: `since` moved earlier backfills on the next sync; a folder dropped loses its messages; turning `attachments` off removes every attachment row and every document's `Attachments` line, though no `changeKey` changed. With `attachments` on: one of a message's two attachments removed at the source, with a new `lastModifiedDateTime`. After the change read, only that attachment's row is gone and only its name is gone from the `Attachments` line; the other row and name stay.
 
 What goes into a document:
 
 23. `uniqueBody` with content: its text, `authored_text` `known`.
-24. A reply quoting Friday with no `uniqueBody`, one whose `uniqueBody` is only quoted lines, and a forward: each has the line saying its own words are not known, then the full text under its label, and `authored_text` `unknown`. No document puts the quoted words after the header as the sender's.
+24. A reply quoting Friday with no `uniqueBody`; one whose text `uniqueBody` is only `>` lines; one whose HTML `uniqueBody` is only `<blockquote>Friday</blockquote>`; one whose `uniqueBody` starts at a `divRplyFwdMsg` element; and a forward: each has the line saying its own words are not known, then the full text under its label, and `authored_text` `unknown`. An HTML `uniqueBody` holding `<p>We can deliver.</p><blockquote>Friday</blockquote>`: `authored_text` `known`, `We can deliver.` after the header, and `Friday` only under the quoted line. No document puts quoted words after the header as the sender's.
 25. A message with no `webLink` and no internet message id: no `URL`, and a `Source` line that names its key.
 26. Attachments: a message with one inline and two other attachments gets two rows and an `Attachments` line naming two; an inline-only message, which Graph marks `hasAttachments` false, gets no attachment request; no request asks for `contentBytes` or a binary path.
 
@@ -270,7 +274,7 @@ Baseline, on `release-0.1` at `207cdeb1`: `pnpm test` gives 4,536 passes; `go bu
 
 - with the test databases: this task's syncer tests, and the rest of both suites
 - whether the backend's container can reach the gateway, and whether its certificate is one Go accepts
-- with the owner's leave, and printing no content: that the four calls pass the gateway with the query and header as sent; that Graph honours `IdType="ImmutableId"` and the text body preference through it; that `uniqueBody` comes back in a list; how a throttle answer looks through the gateway; and how far back mail goes
+- with the owner's leave, and printing no content: that the four calls pass the gateway with the query and header as sent; that Graph honours `IdType="ImmutableId"` through it; that `uniqueBody` comes back in a list, and in which `contentType`; how a throttle answer looks through the gateway; and how far back mail goes
 - on a stack built from this branch, against the stand-in gateway: create, test, sync, restart and sync again, with the same keys and count and no replacement for unchanged mail; and the two Outlook messages of the pilot, the reply's own words in its document
 
 ## When you finish
@@ -284,9 +288,17 @@ For the owner:
 1. The pilot mailbox's folders: `inbox` and `sentitems`?
 2. The `since` date for the first real read.
 3. Attachment names, types and sizes are imported. Contents never are. Right?
-4. A deleted mail stays in Foundry until the next full read, up to 24 hours on the local plan. Is that acceptable for the pilot?
+4. A deleted mail stays in Foundry until the next successful full read. On the local plan one becomes due 24 hours after the last. A paused connector, or one whose full reads fail, keeps it longer. Is that acceptable for the pilot?
 
 ## What changed in this brief
+
+Revised a second time on 2026-11-30, after the review of the first revision:
+
+- The dry run said when the last full read was, which it cannot know: the test call has no stored connector. The line is gone. The README points to `reconciled_at` on the stored connector, and test 19 checks that a failed full read leaves it alone. The deletion question now says a paused or failing connector keeps a deleted mail past 24 hours.
+- An older copy after a restart could have replaced a newer one, because Foundry compares versions only for equality. The version now starts with the message's modified time, and a change read skips a copy older than what the stream holds. Test 15 covers it across a restart.
+- Test 14 now says which folder was listed first, and covers a move seen in neither listing.
+- Graph's text conversion loses where a quotation is. Bodies now come as Graph keeps them, the `Prefer` header asks for immutable ids only, and quoted HTML is found before converting. Test 24 covers a quote-only HTML body and an authored sentence beside a quote.
+- A change read could take a stream over its cap and leave the next full read to fail. It now counts new keys against a held count in its cursor and hands over to a full read rather than go over. Test 21 covers it; test 22 covers one attachment of two removed.
 
 Revised on 2026-11-30 after review, before any work started:
 
