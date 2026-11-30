@@ -1,6 +1,6 @@
 # C2. Bee transcripts, through the Bee command-line tool, off by default
 
-**Status:** revised once after review, and waiting for a second look. Not ready to start. **Size:** medium to large. **Targets:** `release-0.1`. **Order:** needs C1 and C6, which are merged. See "What changed in this brief" at the end.
+**Status:** revised twice after review, and waiting for a look at the second revision. Not ready to start. **Size:** medium to large. **Targets:** `release-0.1`. **Order:** needs C1 and C6, which are merged. See "What changed in this brief" at the end.
 
 ## Why
 
@@ -38,7 +38,7 @@ Not in this task: any change to Foundry's backend, site or connectors; running t
 
 The exporter's settings file has `enabled`. It is `false` unless the file says `true`.
 
-While it is off, `run` and `check` print `Bee export is off.` and exit 0. They start no program, not even `bee version`, and they write, change and remove nothing.
+While it is off, `run` and `check` print `Bee export is off.` and exit 0. They start no program, not even `bee version`, and they write, change and remove nothing. `withdraw`, below, is the one command that works while it is off, and it starts no program either.
 
 Off pauses collection. It does not take anything back: files already exported stay where they are, and so does whatever Foundry has imported from them. Taking those back is the owner's own step, and the README says how.
 
@@ -101,7 +101,7 @@ From the tool's source at 0.7.1. Read only these fields, and ignore the others.
 
 A list answer: `conversations`, an array, and `next_cursor`, a string or null. Each entry: `id`, a number; `start_time`, a number of milliseconds since 1970; `end_time`, the same or null; `state`, a string. **An entry has no revision field.** It has `summary`, which this task never reads from the list.
 
-A `get` answer wraps the conversation: `{"conversation": {…}}`. Inside: `id`, `start_time`, `end_time` or null, `state`, `updated_at`, `summary` and `short_summary`, each a string or null, and `transcriptions`, an array. A transcription has `id`, `realtime`, a boolean, and `utterances`. An utterance has `id`, `text`, `speaker`, and `spoken_at` and `start`, each a number of milliseconds or null. The conversation also carries `suggested_links` and `primary_location`, which this task never reads.
+A `get` answer wraps the conversation: `{"conversation": {…}}`. Inside: `id`, `start_time`, `end_time` or null, `state`, `updated_at`, `summary` and `short_summary`, each a string or null, and `transcriptions`, an array. A transcription has `id`, `realtime`, a boolean, and `utterances`. An utterance has `id`, `text`, `speaker`, and `spoken_at`, a number of milliseconds since 1970 or null. It also has `start` and `end`, which this task does not read: the tool's source does not settle what they count from, and its own tests leave them null. The conversation also carries `suggested_links` and `primary_location`, which this task never reads.
 
 - If a field this brief needs is missing or has the wrong type, that answer is refused. Say which field, write nothing from it, and count the run as failed. Do not guess.
 - The `id` inside a `get` answer must equal the id that was asked for. If not, refuse it the same way.
@@ -111,31 +111,37 @@ Nobody has checked these against a real answer. That is the reviewer's to do, wi
 
 ## A pass, and what a run does
 
-The list gives no way to tell that a transcript was edited. So every eligible conversation has to be fetched again to be checked, and a long history cannot always be checked in one run. A **pass** is one full check of every eligible conversation, and it may take several runs.
+The list gives no way to tell that a transcript was edited. So every eligible conversation has to be fetched again to be checked. A long history may not be listed in one run, and may not be fetched in one run. A **pass** is one full listing and one full check of every eligible conversation, and it may take several runs. The state holds the pass in progress.
+
+**What a pass remembers.** The three settings it started under, `since`, `states` and `summaries`; each list entry it has read, as its id, start time, end time and state and nothing else; the cursor of the next page, or that the listing is done; and which eligible conversations it has checked.
+
+**A changed setting starts the pass over.** If `since`, `states` or `summaries` is not what the pass in progress started under, that pass is dropped and a new one begins. Files stay as they are. A pass never finishes under two settings.
 
 A run:
 
 1. Read the settings and the state. Verify the version and the account.
 2. Take the lock. Finish or undo whatever an interrupted run left, see "Interrupted runs".
-3. List every conversation, a page at a time, until `next_cursor` is null. A cursor seen twice ends the listing as failed.
-4. From the listing, the **eligible** conversations are those that started on or after `since` and whose state is in `states`. Count the others by reason, and count each state that is not in `states` by its name.
+3. Carry the listing on from the saved cursor, a page at a time, until `next_cursor` is null or the run's budget for pages is spent. A cursor that comes back a second time within a pass is a failure. If `bee` refuses a saved cursor, the pass is dropped, the run fails, and the next run starts a new pass.
+4. From the entries read so far, the **eligible** conversations are those that started on or after `since` and whose state is in `states`. Count the others by reason, and count each state that is not in `states` by its name.
 5. Fetch eligible conversations not yet checked in this pass, oldest check first, until they are all checked or the run's budget for fetches is spent. For each: render it, and compare with what is on disk, see "What is written for a conversation".
-6. If every eligible conversation is now checked in this pass, the pass is complete. Only then, and only if nothing failed in this run and the listing was complete, apply withdrawals, see "Taking files back".
+6. If the listing is done and every eligible conversation is checked, the pass is complete. Only then, and only if nothing failed in this run, apply withdrawals, see "Taking files back". Then the next run starts a new pass.
 7. Save the state. Release the lock. Print the counts.
 
 How a run ends:
 
 - **Complete**: the pass finished in this run. Exit 0.
-- **Partial**: the budget ran out with nothing failed. Progress is saved, nothing is taken back, and the next run carries on. Exit 0, and say how many conversations are still to check.
-- **Failed**: a page or a fetch failed or timed out, an answer was refused, or a cursor repeated. What was already checked and written stays saved. Nothing is taken back. Exit non-zero.
+- **Partial**: a budget ran out with nothing failed. Progress is saved, nothing is taken back, and the next run carries on. Exit 0, and say how many pages are known to remain, or that more remain, and how many conversations are still to check.
+- **Failed**: a page or a fetch failed or timed out, an answer was refused, or a cursor repeated or was refused. What was already checked and written stays saved. Nothing is taken back. Exit non-zero.
 
-**Budgets.** Each `bee` call has a time limit. A run reads at most a set number of pages and makes at most a set number of fetches. Reaching the page limit is a failure, since the listing is then not complete. Reaching the fetch limit makes the run partial. Pick the numbers, make them settings with those defaults, and name them in the README. A history larger than the fetch limit must still finish its pass over several runs: test 9 holds that.
+**Budgets.** Each `bee` call has a time limit. A run reads at most a set number of pages and makes at most a set number of fetches. Reaching either makes the run partial, never failed. Pick the numbers, make them settings with those defaults, and name them in the README. A history larger than either budget must still finish its pass over several runs: tests 9 and 10 hold that.
+
+A conversation that appears at Bee while a pass is under way is picked up by the next pass.
 
 ## What is written for a conversation
 
 For each fetched conversation, work out what should exist:
 
-- **a transcript file**, if the chosen transcription has at least one utterance
+- **a transcript file**, if a transcription qualifies, see "A transcript file"
 - **a summary file**, if `summaries` is on and Bee gave a summary or a short summary
 
 Then make the folder match, for that conversation: write what is missing, rewrite what differs in content or in time, leave alone what is the same, and mark for taking back what should no longer exist. A summary and a transcript are decided separately, so turning `summaries` on fills in summaries for conversations already exported, and a conversation that lost its last utterance or its summary has that file marked.
@@ -146,7 +152,7 @@ A file whose content and time are already right is not written again, and its ti
 
 A file is taken back only at the end of a complete pass, in a run where nothing failed, for the verified account. These are the reasons, and they are counted apart:
 
-- **gone at Bee**: the conversation is no longer in a complete listing
+- **gone at Bee**: the conversation was in no entry of this pass's listing, and in none of the pass before it. One listing is not enough: a listing read over several runs could miss an entry that is still there. A conversation missing from one pass only is counted as missing once, and kept.
 - **out of scope**: it is listed, and `since` or `states` no longer takes it
 - **no longer wanted**: a summary while `summaries` is off, or a file whose conversation no longer has that content
 
@@ -155,9 +161,11 @@ Two guards, both counted in conversations, not files, so that turning summaries 
 - If taking back would leave no exported conversation at all where there was at least one, nothing is taken back. This holds for one conversation as for a thousand.
 - If taking back would remove more than half of the exported conversations, and more than five, nothing is taken back.
 
-In both cases the run says how many conversations and how many files were held, and exits non-zero. `--confirm-removals` on the command line lets that one run go ahead. It never overrides a changed account, a failed run or an incomplete pass.
+In both cases the run says how many conversations and how many files were held, and exits non-zero. `--confirm-removals` on the command line lets that one run go ahead. It never overrides a changed account, a failed run, an incomplete pass, or the rule of two passes.
 
-`check` shows all of this before anything happens: for each reason, the conversations and the files that a run would take back, and whether a guard would hold them.
+`check` shows all of this before anything happens: for each reason, the conversations and the files that a run would take back, those missing once, and whether a guard would hold them.
+
+**Taking everything back is its own command.** Turning the switch off pauses. To remove the exported copies, the owner runs `withdraw --config <file> --confirm`. It starts no program, works whether the switch is on or off, removes every file the state lists and then the state, and leaves `out` empty. Without `--confirm` it prints what it would remove and removes nothing. It obeys the same ownership rules as a run. What Foundry already imported is not touched by it: that goes when the owner removes the connector, and the README says so.
 
 ## The folder
 
@@ -171,10 +179,10 @@ In both cases the run says how many conversations and how many files were held, 
 
 - **Two trees, on purpose.** Only `<out>/transcripts` is meant to be mounted into Foundry. Summaries live beside it, not under it. So turning `summaries` on in the exporter cannot, by itself, put a summary in front of the connector.
 - **Ownership.** `out` must be a real folder, not a link. If it does not exist, the exporter makes it, and its parent must exist. If it exists and has no `state.json`, it must be empty, or the exporter stops: it does not adopt a folder with someone else's files in it. If `state.json` is there and cannot be read as the exporter's own, the exporter stops and touches nothing.
-- **Only its own paths.** The exporter writes, rewrites and removes only paths its state lists, all under `out`. Before each one it checks that no part of the path under `out` is a link. If a path it wants is taken by a file it does not know, it stops and leaves that file as it was.
-- **Who can read it.** These are plain-text copies of private speech. Folders are made for the owner alone and files likewise, mode 700 and 600. With `group_read` on, the two trees are made 750 and 640 so that a reader running as another user in the owner's group can read them. `state.json` and `lock` are always the owner's alone.
+- **Only its own paths.** The exporter writes, rewrites and removes only paths its state lists, all under `out`. A path in the state must be relative, must sit under `transcripts/` or `summaries/`, and must hold no `..`. A state that lists any other path is damaged: the exporter stops and touches nothing. Before each one it checks that no part of the path under `out` is a link. If a path it wants is taken by a file it does not know, it stops and leaves that file as it was.
+- **Who can read it.** These are plain-text copies of private speech. Folders are made for the owner alone and files likewise, mode 700 and 600. With `group_read` on, the two trees are made 750 and 640 so that a reader running as another user in the owner's group can read them. `state.json` and `lock` are always the owner's alone. Whether Foundry's container can read the default modes through its mount depends on how the machine shares folders with containers; the reviewer checks it, and `group_read` is there for where it cannot.
 - **Names.** A file's name comes from the conversation's start time in UTC and its id. Once written, a conversation keeps its paths: the state remembers them, even if a later answer gives a different start time. The connector makes a document's identity from its path, so a path that moved would be a new document.
-- **Times.** A transcript's modification time is the conversation's end time. If Bee gives no end time, it is the time of the last utterance that has one, and failing that the start time. A summary file gets the same time as its transcript would.
+- **Times.** A transcript's modification time is the conversation's end time. If Bee gives no end time, it is the latest `spoken_at` among the utterances written, and failing that the start time. A summary file gets the same time as its transcript would.
 - **Writes are atomic**: a temporary file in the same folder, its mode and time set, then a rename.
 - The exporter does not write `.foundry-source`. That marker tells the connector an empty folder is real, and placing it is the operator's choice.
 
@@ -187,7 +195,7 @@ A run can die between any two steps. Whatever it leaves, the next run must end i
 - A leftover temporary file of the exporter's own is removed.
 - The lock holds the process id and when it was taken. A lock whose process is gone is taken over, and the run says so. A lock whose process is alive makes a second `run` exit non-zero without starting `bee`.
 
-`check` takes no lock and writes nothing at all: no file, no state, no lock. If a run holds the lock, `check` says a run is going and exits non-zero without counts, since they could not be trusted.
+`check` takes no lock and writes nothing at all: no file, no state, no lock. If a run holds the lock, `check` says a run is going and exits non-zero without counts, since they could not be trusted. `withdraw` takes the lock as a run does.
 
 ## A transcript file
 
@@ -202,11 +210,12 @@ Recorded by a wearable microphone and transcribed by a machine. Speaker labels a
 [2026-01-15 09:00:09Z] Speaker 2: I'm doing well, thanks.
 ```
 
-- **One transcription.** Bee's own formatter shows one transcription for a conversation, and joining several can repeat the same speech. Take the first transcription, in the order `bee` gave, that is not realtime and has an utterance. If there is none, take the first realtime one that has an utterance. If none has an utterance, there is no transcript file.
-- **Count what was not taken.** A conversation with an utterance in any transcription other than the chosen one is counted, so the owner can see how much of a pilot this choice affects.
-- **Order.** By time, where an utterance's time is `spoken_at`, or `start` when `spoken_at` is null. Both are milliseconds since 1970. Utterances with the same time, or with no time, keep the order `bee` gave: one with no time stays right after the utterance it followed.
-- **A line.** The date and time in UTC in the form shown, the speaker, and the text. The full date is on every line, so a conversation that runs past midnight needs nothing special. A missing time is written `[no time]`. An empty speaker is written `Unknown speaker`. A line break inside an utterance becomes a space. An utterance whose text is empty after trimming is left out.
-- **The `Ended` line.** When Bee gives no end time it reads `Ended: not given by Bee. The file's time is that of the last utterance.`, or `… is the start time.`, as the case is.
+- **One transcription.** Bee's own formatter shows one transcription for a conversation, and joining several can repeat the same speech. A transcription **qualifies** when it has at least one utterance whose text is not empty after trimming. Take the qualifying transcription that is not realtime with the lowest `id`. If no final one qualifies, take the qualifying realtime one with the lowest `id`. If none qualifies, there is no transcript file. The choice must not depend on the order `bee` happened to return them in.
+- **Count what was not taken**, in two counts, so the owner can see how much of a pilot this choice affects. First, conversations where more than one transcription qualifies. Second, of those, conversations where a transcription that was not taken holds an utterance whose text, trimmed and in lower case, is in no utterance of the one that was.
+- **Time.** An utterance's time is its `spoken_at`. There is no fallback: `start` and `end` are not used.
+- **Order.** Utterances with a time go in time order. Two with the same time keep the order `bee` gave. One with no time stays right after the utterance it followed in the order `bee` gave.
+- **A line.** The date and time in UTC in the form shown, the speaker, and the text. The full date is on every line, so a conversation that runs past midnight needs nothing special. A missing time is written `[no time]`, and such utterances are counted. An empty speaker is written `Unknown speaker`. A line break inside an utterance becomes a space. An utterance whose text is empty after trimming is left out.
+- **The `Ended` line.** When Bee gives no end time it reads `Ended: not given by Bee. The file's time is that of the last timed utterance.`, or `… is the start time.`, as the case is.
 - Nothing else from the conversation goes in: no summary, no structured location, no suggested link, no device type. What people said is kept as said, and may itself hold an address or a link.
 
 ## A summary file
@@ -249,12 +258,13 @@ Mount `<out>/transcripts`, read-only, as the feed `bee`. Then one local-files co
 
 Counts, conversation ids, dates, state names, and file paths under `out`. Never an utterance, a speaker's name, a summary, the account's name or id, a token in any form, or anything `bee` printed. When `bee` fails, report its exit code and which of the four commands it was, and nothing of its output.
 
-At the end, one block of counts: listed; eligible; skipped before `since`; skipped for state, by state name; fetched; transcripts written, rewritten and unchanged; summaries the same three; conversations with no utterance; conversations with speech in a transcription that was not taken; taken back, by reason, in conversations and in files; held by a guard; still to check; and how the run ended.
+At the end, one block of counts: listed; eligible; skipped before `since`; skipped for state, by state name; fetched; transcripts written, rewritten and unchanged; summaries the same three; conversations with no utterance; conversations where more than one transcription qualified, and of those the ones with different speech in one not taken; utterances written with no time; conversations missing from one pass; taken back, by reason, in conversations and in files; held by a guard; still to check; and how the run ended.
 
-## The two commands
+## The three commands
 
 - `run --config <file>`, with `--confirm-removals` when wanted.
-- `check --config <file>`: the same verification, listing, fetches and decisions, and no write of any kind. It prints the counts a run would have produced, and what a run would take back.
+- `check --config <file>`: the same verification, listing, fetches and decisions, and no write of any kind. It prints the counts a run would have produced, and what a run would take back. It does not move the pass on.
+- `withdraw --config <file>`, with `--confirm`: see "Taking files back".
 
 ## Files you may change
 
@@ -269,7 +279,7 @@ TypeScript on Node 24 or newer, with no runtime dependency, as `agent-host` is.
 
 ## The README section
 
-In `local/README.md`, short, in the manner of the sections beside it: what this is and that it is off; how to turn it on, which is the settings file, a first `check`, a `run`, the mount and the connector from "Setting up Foundry"; the budgets and what a partial run means; what is never exported; that off pauses and does not take back, and how to take back, which is to remove the connector in Foundry and delete `out`; and that scheduling is not included.
+In `local/README.md`, short, in the manner of the sections beside it: what this is and that it is off; how to turn it on, which is the settings file, a first `check`, a `run`, the mount and the connector from "Setting up Foundry"; the budgets and what a partial run means; what is never exported; that off pauses and does not take back, and how to take back, which is `withdraw` for the exported copies and removing the connector in Foundry for the imported ones; that a conversation deleted at Bee is taken back after two full passes without it; and that scheduling is not included.
 
 ## Tests
 
@@ -283,57 +293,62 @@ The switch and the commands:
 4. A proxy: `bee status` reports one. With `allow_proxy` off the exporter stops. With it on, it goes ahead.
 5. An old version, and a version answer that cannot be read: the exporter stops and writes nothing.
 
-A first run and a repeat:
+A first run, a repeat, and budgets:
 
 6. A first run on three conversations writes three transcript files and the state. Each file's content is exactly as this brief lays out, its time is the conversation's end time, and its mode is 600 in folders of mode 700. With `group_read` on, 640 and 750, and the state still 600.
 7. A second run with nothing changed fetches each of the three again, writes nothing, and leaves every file's content and time as they were.
 8. An edit behind an unchanged list entry: one conversation's `get` answer has new text and a new `updated_at`, and its list entry is the same as before. Its file is rewritten at the same path. The other two are untouched.
-9. A budget smaller than the history: seven eligible conversations and a fetch limit of three. Three runs. The first two end partial, exit 0, and take nothing back. The third completes the pass. Each conversation was fetched once in the pass, and all seven files are right.
+9. A fetch budget smaller than the history: seven eligible conversations and a fetch limit of three. Three runs. The first two end partial, exit 0, and take nothing back. The third completes the pass. Each conversation was fetched once in the pass, and all seven files are right.
+10. A page budget smaller than the history: three pages of conversations and a page limit of one. The listing is carried on from the saved cursor over three runs, each page is asked for once, and the pass completes with every file right. Then a saved cursor that `bee` refuses: the pass is dropped, the run fails, nothing is taken back, and the next run starts a new pass that completes.
+11. A setting changed in the middle of a pass: with the pass of test 9 half done, `summaries` is turned on. The pass starts over, and when it completes every conversation has its summary, the ones checked before the change among them. The same for a later `since`.
 
 What `bee` returns:
 
-10. A list entry with a null end time and no revision field is taken. Its transcript's time is the last utterance's time, and the `Ended` line says so. With no utterance times either, the start time, and the line says that.
-11. A `get` answer whose inner id is not the one asked for is refused: no file, the run fails, nothing is taken back.
-12. A wrong shape: a `get` answer with no `transcriptions`, a list answer with no `conversations`, and a list entry whose id is not a number. Each is refused by name. For the bad id, no `get` is started for it.
-13. A cursor that comes back a second time ends the listing as failed. A page that fails on the second page: the first page's conversations may be fetched and written, nothing is taken back, and the run exits non-zero.
-14. States: a conversation in a state not in `states` is skipped and counted under its state's name, and is written on a later run once it is `COMPLETED`.
-15. `since`: a conversation that started the instant before the date is never fetched. One that started at its first instant is.
+12. A list entry with a null end time and no revision field is taken. Its transcript's time is the latest `spoken_at` written, and the `Ended` line says so. With no utterance times either, the start time, and the line says that.
+13. A `get` answer whose inner id is not the one asked for is refused: no file, the run fails, nothing is taken back.
+14. A wrong shape: a `get` answer with no `transcriptions`, a list answer with no `conversations`, and a list entry whose id is not a number. Each is refused by name. For the bad id, no `get` is started for it.
+15. A cursor that comes back a second time within a pass is a failure. A page that fails: the conversations already read may be fetched and written, nothing is taken back, and the run exits non-zero.
+16. States: a conversation in a state not in `states` is skipped and counted under its state's name, and is written on a later pass once it is `COMPLETED`.
+17. `since`: a conversation that started the instant before the date is never fetched. One that started at its first instant is.
 
 Rendering:
 
-16. Two final transcriptions that hold the same speech: one is taken, each utterance appears once, and the conversation is counted as having speech in a transcription not taken.
-17. A final transcription with no utterance beside a realtime one with some: the realtime one is taken. No transcription with an utterance: no file, counted.
-18. A missing speaker, a missing `spoken_at` with a `start`, both missing, two utterances with the same time, an utterance with a line break, and one with only spaces. The order and the lines are exactly as this brief says.
-19. A conversation that starts before midnight UTC and ends after: every line carries the right date.
+18. Two final transcriptions that hold the same speech: the one with the lower id is taken whichever order the stand-in returns them in, each utterance appears once, and the conversation is counted once as having more than one that qualifies and not as having different speech.
+19. Two final transcriptions where the one not taken holds a sentence the other lacks: counted under both counts, and the sentence is in no file.
+20. A final transcription with no utterance beside a realtime one with some: the realtime one is taken. A final one whose only utterance is spaces does not qualify. No transcription that qualifies: no file, counted.
+21. A missing speaker, a null `spoken_at` between two timed utterances, an utterance with a `start` and no `spoken_at`, two utterances with the same time, an utterance with a line break, and one with only spaces. The order and the lines are exactly as this brief says, `start` is used nowhere, and the utterances with no time are counted.
+22. A conversation that starts before midnight UTC and ends after: every line carries the right date.
 
 Summaries, and what is never exported:
 
-20. With `summaries` off no summary file exists, and a summary text made distinctive in the stand-in appears in no file. With it on, the summary is under `summaries/`, nothing is under `transcripts/` but transcripts, and no transcript holds summary text.
-21. Turning `summaries` on over an existing export fills in a summary for each conversation without any change at Bee. Turning it off again takes them back at the end of a complete pass, and leaves every transcript as it was.
-22. A structured location and a suggested link made distinctive in the stand-in appear in no file, with summaries on or off.
+23. With `summaries` off no summary file exists, and a summary text made distinctive in the stand-in appears in no file. With it on, the summary is under `summaries/`, nothing is under `transcripts/` but transcripts, and no transcript holds summary text.
+24. Turning `summaries` on over an existing export fills in a summary for each conversation without any change at Bee. Turning it off again takes them back at the end of a complete pass, and leaves every transcript as it was.
+25. A structured location and a suggested link made distinctive in the stand-in appear in no file, with summaries on or off.
 
 Taking back, and the guards:
 
-23. One of four conversations is gone from a complete listing: its file is taken back, and counted as gone at Bee.
-24. A later `since` that leaves out one of four: taken back, counted as out of scope, and `check` showed it first.
-25. A conversation revised to have no utterance: its transcript is taken back. One that lost its summary: its summary file is, and its transcript stays.
-26. To nothing: one exported conversation and an empty complete listing. Nothing is taken back and the run exits non-zero. The same with five. With `--confirm-removals`, they go.
-27. The bulk guard: ten exported, a complete listing with three. Nothing is taken back. With `--confirm-removals`, seven go. Then with summaries on, twenty files for the same ten conversations: the guard decides the same way.
-28. A different account that returns the same ids: the exporter stops before listing, and every file is as it was. The same with `--confirm-removals`. The same when the account cannot be verified.
-29. `check` on the fixtures of tests 23 to 27 prints the conversations and files a run would take back, by reason, and what a guard would hold. After each `check` the folder and the state are byte for byte what they were.
+26. One of four conversations is gone from the listing. After one complete pass its file is still there and it is counted as missing once. After a second complete pass without it, the file is taken back and counted as gone at Bee. If it is listed again in the second pass, the count is cleared and the file stays.
+27. A later `since` that leaves out one of four: taken back at the end of the first complete pass, counted as out of scope, and `check` showed it first. The same for a `states` list that no longer holds that conversation's state.
+28. A conversation revised to have no utterance that qualifies: its transcript is taken back. One that lost its summary: its summary file is, and its transcript stays.
+29. To nothing: one exported conversation, and two complete passes whose listings are empty. Nothing is taken back and the run exits non-zero. The same with five. With `--confirm-removals`, they go.
+30. The bulk guard: ten exported, and two complete passes that list three. Nothing is taken back. With `--confirm-removals`, seven go. Then with summaries on, twenty files for the same ten conversations: the guard decides the same way.
+31. A different account that returns the same ids: the exporter stops before listing, and every file is as it was. The same with `--confirm-removals`. The same when the account cannot be verified.
+32. `check` on the fixtures of tests 26 to 30 prints the conversations and files a run would take back, by reason, those missing once, and what a guard would hold. After each `check` the folder and the state are byte for byte what they were.
+33. `withdraw`: without `--confirm` it prints what it would remove and removes nothing. With it, every file the state lists is gone, then the state, and `out` is empty. It starts no program, with the switch on or off. A file in `out` that the state does not list is left, and `withdraw` says so and exits non-zero.
 
 Ownership and interruption:
 
-30. A first run on a folder that is not empty and has no state: the exporter stops, and the file that was there is as it was.
-31. A path taken by an unknown file: the exporter stops and leaves that file as it was. A damaged state file: the exporter stops, and an unrelated file placed beside it is as it was.
-32. A link inside `out` on the way to a path the exporter would write or remove: it refuses, and nothing outside `out` is written or removed.
-33. A run killed after a file was renamed into place and before the state said so: the next run finishes cleanly and does not call that file a stranger's. A run killed before the rename: the next run writes the file. A run killed between two removals: the next run finishes them, under the same guards.
-34. Two runs at once: the second exits non-zero without starting `bee`. A lock whose process is gone is taken over. `check` during a run says a run is going, exits non-zero and prints no counts.
+34. A first run on a folder that is not empty and has no state: the exporter stops, and the file that was there is as it was.
+35. A path taken by an unknown file: the exporter stops and leaves that file as it was. A damaged state file: the exporter stops, and an unrelated file placed beside it is as it was.
+36. A state that lists an absolute path, a path with `..`, and a path outside `transcripts/` and `summaries/`: each is refused as damaged, by `run` and by `withdraw`, and a file placed at that path outside `out` is as it was.
+37. A link inside `out` on the way to a path the exporter would write or remove: it refuses, and nothing outside `out` is written or removed.
+38. A run killed after a file was renamed into place and before the state said so: the next run finishes cleanly and does not call that file a stranger's. A run killed before the rename: the next run writes the file. A run killed between two removals: the next run finishes them, under the same guards.
+39. Two runs at once: the second exits non-zero without starting `bee`. A lock whose process is gone is taken over. `check` during a run says a run is going, exits non-zero and prints no counts.
 
 Privacy and settings:
 
-35. With distinctive speakers, words, summaries, an account name and a masked token in the stand-in's answers, and a stand-in that prints a distinctive line on its error output and fails: nothing the exporter prints, and nothing in the state, holds the words, the speakers, the summaries, the name, the token, or that line.
-36. Settings: an unknown field, a relative `out`, an `out` that is a link, a missing `since` and a `since` that is not a date are each refused, with the switch on.
+40. With distinctive speakers, words, summaries, an account name and a masked token in the stand-in's answers, and a stand-in that prints a distinctive line on its error output and fails: nothing the exporter prints, and nothing in the state, holds the words, the speakers, the summaries, the name, the token, or that line.
+41. Settings: an unknown field, a relative `out`, an `out` that is a link, a missing `since` and a `since` that is not a date are each refused, with the switch on.
 
 ## Rules
 
@@ -355,6 +370,7 @@ Report the results as they are. Baseline at the root, measured on `release-0.1` 
 These need the real tool, real data or a running stack, and are not yours to do:
 
 - with the owner's leave: what the real `bee version --json` and `bee status` print, and the names and types of the fields in a real list answer and a real conversation, read without printing any content, against "What `bee` returns"
+- with the owner's leave: whether the real `bee` takes a cursor that was saved by an earlier run, and how it answers one it does not take
 - with the owner's leave: one real `check`, then one real `run` into a throwaway folder, and that what it prints holds no content
 - on the exporter's own made-up output, mounted read-only into a stack built from this branch, with the connector from "Setting up Foundry": one row and one document for each transcript, in `bee_transcripts`; a document's time is the conversation's end time, or the fallback this brief names; an edited transcript keeps its document's identity; a second sync stores nothing again; a transcript taken back by the exporter is withdrawn at the next full read; and the connector can read files of the modes the exporter made
 - with `summaries` on in the exporter and nothing else changed: no summary reaches Foundry. With the second mount and a connector for `bee_ai` whose `include_derived` is off: the summaries are counted as left out. With all three in place: they land in `bee_ai_summaries`, and none in `bee_transcripts`
@@ -375,8 +391,9 @@ For the owner:
 
 For the second reviewer:
 
-1. Summaries get a feed of their own, so their stream is `bee_ai_summaries`. The plan's stream table names it `bee_summaries`, which would need the summaries inside the `bee` feed's folder. Does the name matter more than keeping them out of that folder?
-2. A pass may span runs, and nothing is taken back until a pass completes in a run with no failure. With a fetch limit below the history's size, a deletion at Bee is acted on only at the end of a pass. Is that the right trade?
+1. A conversation counts as gone at Bee only after two complete passes without it. That is this revision's answer to a listing read over several runs. Is one pass enough when the whole listing was read in a single run?
+2. `withdraw` is the explicit step for taking the exported copies back. Is a command right, or should the README alone say how?
+3. An utterance's time is `spoken_at` or nothing. `start` is not used, because the source does not settle its units. Say if a fallback is wanted and on what evidence.
 
 ## What changed in this brief
 
@@ -393,3 +410,15 @@ Revised on 2026-11-30 after a review against the `bee` tool's source at 0.7.1, b
 - The exporter no longer writes `.foundry-source`. That is the operator's choice.
 - The state and the lock moved out of the tree Foundry reads, and the export is made for the owner alone.
 - Added at this revision, not from the review: `allow_proxy`, because the tool's proxy setup wins over its own sign-in.
+
+Second revision, 2026-11-30, after the re-check held notes 3, 4 and 5 open. The re-check did not say which parts, so each of the three notes was read again line by line against the brief:
+
+- Reaching the page budget was a failure, so a history with more pages than the budget could never finish. The listing is now carried on from a saved cursor across runs, and both budgets make a run partial.
+- With a listing that can span runs, one listing is no longer enough to call a conversation gone. It takes two complete passes.
+- A settings change in the middle of a pass was not defined. It now starts the pass over.
+- Narrowing `states` had no test. A state file that names a path outside the export was not refused in so many words.
+- Taking the exported copies back was only described. It is now a command of its own, `withdraw`, that needs `--confirm`.
+- The transcription was chosen by the order `bee` returned them in. It is now the lowest id among those that qualify.
+- One count of conversations with another transcription became two: more than one qualifies, and different speech in one not taken.
+- The brief said `start` is milliseconds since 1970. The source does not show that. `spoken_at` is now the only time used, and an utterance without it is written with no time.
+- The tests went from 36 to 41 and are renumbered.
