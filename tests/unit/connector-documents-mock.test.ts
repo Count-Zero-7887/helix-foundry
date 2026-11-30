@@ -870,7 +870,8 @@ describe("a local_files sync's document sets", () => {
   }
 
   it("builds text and named streams when includeDerived is off", async () => {
-    await localFiles(false);
+    // Named derived rule included: its stream must stay out while the switch is off.
+    await localFiles(false, true);
     const names = (await sets())
       .filter((s) => s.connector)
       .map((s) => s.connector!.stream)
@@ -881,6 +882,7 @@ describe("a local_files sync's document sets", () => {
       "notes_text_1",
       "notes_text_2",
     ]);
+    expect(names).not.toContain("ideas_tooled");
   });
 
   it("adds derived and named-derived streams when includeDerived is on", async () => {

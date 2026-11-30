@@ -57,26 +57,43 @@ test("adds a connector, tests it, saves, and edits only allow empty", async ({
   await dialog(page).getByLabel("Name").first().fill("notes");
   await dialog(page).getByRole("button", { name: "Test connection" }).click();
   await expect(dialog(page)).toContainText(
-    "feed notes: 3 candidate files, 1 left out (1 other_type)",
+    "Feed notes: 3 candidate files, 1 left out (1 other_type).",
   );
   await dialog(page)
-    .getByRole("button", { name: /Connect/i })
+    .getByRole("button", { name: "Connect and sync", exact: true })
     .click();
   await dialog(page)
     .getByRole("button", { name: /^Open / })
     .click();
   await expect(page).toHaveURL(/\/data\/connections\//);
-  await expect(page.getByText("Local files")).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "notes" })).toBeVisible();
+  await expect(
+    page
+      .locator(".hf-kv-row")
+      .filter({ has: page.locator("dt", { hasText: /^Connector$/ }) }),
+  ).toHaveText(/Local files/);
   await expect(page.getByText(/1 bucket/i)).toBeVisible();
 
   await page.getByRole("button", { name: "Connection actions" }).click();
   await page.getByRole("menuitem", { name: "Edit connection" }).click();
   const edit = page.getByRole("dialog", { name: /Edit / });
-  await expect(edit.getByLabel("Name").first()).toBeDisabled();
+  const feed = edit.getByRole("group", { name: "Feed 1" });
+  await expect(feed.getByLabel("Name")).toBeDisabled();
+  await expect(feed.getByLabel("Buckets")).toBeDisabled();
+  await expect(
+    edit.getByRole("checkbox", { name: "Include files made by a tool" }),
+  ).toBeDisabled();
+  await expect(
+    edit.getByRole("button", { name: "Add feed", exact: true }),
+  ).toHaveCount(0);
   const allow = edit.getByRole("checkbox", { name: /Allow an empty folder/i });
   await expect(allow).toBeEnabled();
   await allow.check();
   await edit.getByRole("button", { name: "Save changes" }).click();
-  await expect(page.getByText(/Empty folder/i)).toContainText(/Allowed/i);
+  await expect(
+    page
+      .locator(".hf-kv-row")
+      .filter({ has: page.locator("dt", { hasText: /^Empty folder$/ }) }),
+  ).toContainText("Allowed");
   await expect(page.getByText(/1 bucket/i)).toBeVisible();
 });
