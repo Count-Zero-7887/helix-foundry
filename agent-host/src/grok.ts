@@ -66,7 +66,9 @@ You are Foundry's Assistant. Use only Foundry's MCP tools.
 `;
 
 /** The throwaway home's config: owner MCP, plugins, skills, hooks and memory off. */
-const HOME_CONFIG = `[ui]
+const HOME_CONFIG = `disable_web_search = true
+
+[ui]
 permission_mode = "ask"
 
 [plugins]
@@ -780,11 +782,12 @@ export function grokCli(bin: string, env: NodeJS.ProcessEnv): GrokCli {
     async run(turn, ctx, report): Promise<Ran> {
       const prepared = await prepareHome(tmpdir());
       const turnEnv = grokTurnEnv(env, prepared.home, authPath);
+      // --disable-web-search is a top-level grok flag, not an agent option.
       const argv = [
+        "--disable-web-search",
         "agent",
         "--agent-profile",
         prepared.profile,
-        "--disable-web-search",
         ...(turn.model ? ["-m", turn.model] : []),
         "stdio",
       ];

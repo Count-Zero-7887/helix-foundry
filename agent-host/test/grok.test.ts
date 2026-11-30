@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -407,7 +408,7 @@ describe("grok turns", () => {
     );
   });
 
-  it("passes --disable-web-search on the CLI arguments", async () => {
+  it("passes --disable-web-search before agent on the CLI arguments", async () => {
     const dir = await mkdtemp(join(tmpdir(), "grok-web-"));
     const log = join(dir, "acp.log");
     const ran = await grokCli(FAKE, {
@@ -436,10 +437,35 @@ describe("grok turns", () => {
       .map((l) => JSON.parse(l));
     const start = lines.find((l) => Array.isArray(l.argv));
     assert.ok(start, "stand-in records argv");
+    const disableAt = start.argv.indexOf("--disable-web-search");
+    const agentAt = start.argv.indexOf("agent");
     assert.ok(
-      start.argv.includes("--disable-web-search"),
+      disableAt >= 0,
       `--disable-web-search in ${JSON.stringify(start.argv)}`,
     );
+    assert.ok(agentAt >= 0, `agent in ${JSON.stringify(start.argv)}`);
+    assert.ok(
+      disableAt < agentAt,
+      `--disable-web-search must come before agent: ${JSON.stringify(start.argv)}`,
+    );
+  });
+
+  it("rejects --disable-web-search after agent like the real CLI", async () => {
+    const child = spawn(
+      process.execPath,
+      [FAKE, "agent", "--disable-web-search", "stdio"],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let err = "";
+    child.stderr?.setEncoding("utf8");
+    child.stderr?.on("data", (c: string) => {
+      err += c;
+    });
+    const code = await new Promise<number | null>((resolve) => {
+      child.once("exit", (c) => resolve(c));
+    });
+    assert.equal(code, 2);
+    assert.match(err, /unexpected argument '--disable-web-search'/);
   });
 
   it("rejects a shell permission that forges foundry__ in its arguments", async () => {

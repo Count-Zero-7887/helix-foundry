@@ -27,6 +27,17 @@ const log = (msg) => {
 
 const args = process.argv.slice(2);
 log({ argv: args });
+// Real CLI: --disable-web-search is top-level. After `agent` it exits 2.
+{
+  const agentAt = args.indexOf("agent");
+  const disableAt = args.indexOf("--disable-web-search");
+  if (agentAt >= 0 && disableAt > agentAt) {
+    process.stderr.write(
+      "error: unexpected argument '--disable-web-search' found\n",
+    );
+    process.exit(2);
+  }
+}
 if (args.includes("--version")) {
   process.stdout.write(`grok ${process.env.FAKE_GROK_VERSION || "0.2.101"}\n`);
   process.exit(0);
