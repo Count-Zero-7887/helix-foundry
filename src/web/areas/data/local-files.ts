@@ -24,6 +24,7 @@ export type LocalFilesRoleForm = {
 export type LocalFilesFeedForm = {
   name: string;
   buckets: string;
+  pdfBuckets: string;
   roles: LocalFilesRoleForm[];
 };
 
@@ -45,6 +46,7 @@ export type LocalFilesRoleProblems = {
 export type LocalFilesFeedProblems = {
   name?: string;
   buckets?: string;
+  pdfBuckets?: string;
   roles: LocalFilesRoleProblems[];
 };
 
@@ -68,7 +70,7 @@ export function offersLocalFiles(
 
 export function emptyLocalFilesForm(): LocalFilesFormFields {
   return {
-    feeds: [{ name: "", buckets: "1", roles: [] }],
+    feeds: [{ name: "", buckets: "1", pdfBuckets: "0", roles: [] }],
     includeDerived: false,
     allowEmpty: false,
     onlyText: "",
@@ -145,6 +147,8 @@ export function localFilesFinalStreams(form: LocalFilesFormFields): string[] {
     if (!feedName) continue;
     const buckets =
       feed.buckets.trim() === "" ? 1 : Number(feed.buckets.trim());
+    const pdfBuckets =
+      feed.pdfBuckets.trim() === "" ? 0 : Number(feed.pdfBuckets.trim());
     const named = new Map<string, boolean>();
     const order: string[] = [];
     let bareDerived = false;
@@ -169,6 +173,11 @@ export function localFilesFinalStreams(form: LocalFilesFormFields): string[] {
       for (let b = 1; b <= buckets; b++) names.push(`${feedName}_text_${b}`);
     }
     if (bareDerived && form.includeDerived) names.push(`${feedName}_derived`);
+    if (Number.isFinite(pdfBuckets) && pdfBuckets === 1) {
+      names.push(`${feedName}_pdf`);
+    } else if (Number.isFinite(pdfBuckets) && pdfBuckets >= 2) {
+      for (let b = 1; b <= pdfBuckets; b++) names.push(`${feedName}_pdf_${b}`);
+    }
   }
   return names;
 }
@@ -178,6 +187,8 @@ export function formToLocalFilesConfig(
 ): LocalFilesConnectorConfig {
   const feeds: LocalFilesFeed[] = form.feeds.map((f) => {
     const buckets = f.buckets.trim() === "" ? 1 : Number(f.buckets.trim()) || 1;
+    const pdfBuckets =
+      f.pdfBuckets.trim() === "" ? 0 : Number(f.pdfBuckets.trim()) || 0;
     const roles: LocalFilesRole[] = f.roles
       .filter((r) => !roleBlank(r))
       .map((r) => {
@@ -191,6 +202,7 @@ export function formToLocalFilesConfig(
         return role;
       });
     const feed: LocalFilesFeed = { name: f.name.trim(), buckets };
+    if (pdfBuckets !== 0) feed.pdfBuckets = pdfBuckets;
     if (roles.length) feed.roles = roles;
     return feed;
   });
@@ -215,6 +227,7 @@ export function localFilesConfigToForm(
   const feeds = (config.feeds || []).map((f) => ({
     name: f.name || "",
     buckets: String(f.buckets || 1),
+    pdfBuckets: String(f.pdfBuckets ?? 0),
     roles: (f.roles || []).map((r) => ({
       role: r.role || "",
       match: r.match || "",
@@ -232,7 +245,7 @@ export function localFilesConfigToForm(
 
 /**
  * An edit sends the stored config back with only allowEmpty taken from the
- * form, so fields this form does not know (for example pdfBuckets) stay.
+ * form, so every other stored field (including pdfBuckets) stays.
  */
 export function localFilesEditConfig(
   stored: ConnectorConfig,
@@ -253,7 +266,7 @@ export function hasLocalFilesProblems(p: LocalFilesProblems): boolean {
   if (p.only || p.streams) return true;
   if (p.onlyLines.some(Boolean)) return true;
   for (const feed of p.feeds) {
-    if (feed.name || feed.buckets) return true;
+    if (feed.name || feed.buckets || feed.pdfBuckets) return true;
     for (const role of feed.roles) {
       if (role.role || role.match || role.stream) return true;
     }
@@ -296,6 +309,15 @@ export function localFilesProblems(
       (!Number.isInteger(buckets) || buckets < 1 || buckets > 8)
     ) {
       feeds[i]!.buckets = "Buckets must be a whole number from 1 to 8.";
+    }
+
+    const pdfRaw = feed.pdfBuckets.trim();
+    const pdfBuckets = pdfRaw === "" ? 0 : Number(pdfRaw);
+    if (
+      pdfRaw !== "" &&
+      (!Number.isInteger(pdfBuckets) || pdfBuckets < 0 || pdfBuckets > 8)
+    ) {
+      feeds[i]!.pdfBuckets = "PDF streams must be a whole number from 0 to 8.";
     }
 
     const streamDerived = new Map<string, boolean>();

@@ -14445,6 +14445,11 @@
             "$ref": "#/definitions/v1LocalFilesRole"
           },
           "description": "The first rule whose match fits the file's name sets its role.\nNo match means the role unknown."
+        },
+        "pdfBuckets": {
+          "type": "integer",
+          "format": "int32",
+          "description": "0 to 8. 0 (the default) leaves the feed's PDFs out. 1 puts them in one\n\u003cfeed\u003e_pdf stream. 2 to 8 split them across \u003cfeed\u003e_pdf_1 to\n\u003cfeed\u003e_pdf_\u003cn\u003e by the file's id."
         }
       },
       "description": "LocalFilesFeed is one folder under the deployment's sources base."

@@ -216,10 +216,13 @@ A sync counts files it leaves out by reason. The reasons are:
 - **no_target** — a link whose target is missing.
 - **excluded_subfolder** — a subfolder the deployment excludes from this feed. It counts once, however many files it holds.
 - **not_regular** — neither a regular file nor a folder.
-- **other_type** — a regular file whose extension is not taken (only `.md`, `.markdown`, and `.txt` are).
-- **derived_off** — its role rule is `derived` while `include_derived` is false.
+- **pdf_off** — a PDF in a feed whose `pdf_buckets` is 0 (the default).
+- **other_type** — a regular file whose extension is not taken (only `.md`, `.markdown`, `.txt`, and, when the feed asks for them, `.pdf` are).
+- **pdf_derived** — a PDF whose role rule is `derived`, whatever `include_derived` says.
+- **derived_off** — a text file whose role rule is `derived` while `include_derived` is false.
 - **not_selected** — the connector has a non-empty `only` list and the file is not on it.
 - **empty** — zero bytes.
+- **pdf_over_size** — a PDF larger than the deployment’s PDF size limit.
 - **not_utf8** — its kept text is not valid UTF-8 (known only when the file is read).
 
 The marker `.foundry-source` at a feed's root is never counted.

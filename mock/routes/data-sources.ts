@@ -2549,22 +2549,29 @@ export function documentStreams(
     if (!Array.isArray(names)) return [];
     return names.map((name) => {
       const feed = name.split("_")[0] || name;
+      const isPDF = /_pdf(?:_\d+)?$/.test(name);
       return {
         stream: {
           name,
           table: "files",
           title: name.replace(/_/g, " "),
-          description: `Markdown files from the ${feed} feed.`,
-          mediaType: "text/markdown" as const,
+          description: isPDF
+            ? `Each PDF of at most 3 MiB from the ${feed} feed, stored as the file itself.`
+            : `Markdown files from the ${feed} feed.`,
+          mediaType: (isPDF ? "application/pdf" : "text/markdown") as
+            | "application/pdf"
+            | "text/markdown",
         },
         documents: [
           {
-            externalId: `${name}/sample.md`,
+            externalId: isPDF ? `${name}/sample.pdf` : `${name}/sample.md`,
             version: "1|sample",
             at: syncedAt,
             title: `${name} sample`,
             url: "",
-            text: `# ${name}\n\nA made-up file from the ${feed} feed.\n`,
+            text: isPDF
+              ? "%PDF-1.4\nmade-up pdf bytes\n"
+              : `# ${name}\n\nA made-up file from the ${feed} feed.\n`,
           },
         ],
       };
@@ -2984,6 +2991,16 @@ export function localFilesStreamNames(
       const err = add(`${feedName}_derived`);
       if (err) return err;
     }
+    const pdfBuckets = Number(feed.pdfBuckets || 0);
+    if (pdfBuckets === 1) {
+      const err = add(`${feedName}_pdf`);
+      if (err) return err;
+    } else if (pdfBuckets >= 2) {
+      for (let b = 1; b <= pdfBuckets; b++) {
+        const err = add(`${feedName}_pdf_${b}`);
+        if (err) return err;
+      }
+    }
   }
   return names;
 }
@@ -3041,6 +3058,9 @@ function prepareLocalFiles(
     if (buckets === 0) buckets = 1;
     if (buckets < 1 || buckets > 8)
       return invalid(`feed ${name} buckets must be from 1 to 8`);
+    const pdfBuckets = Number(f.pdfBuckets || 0);
+    if (!Number.isInteger(pdfBuckets) || pdfBuckets < 0 || pdfBuckets > 8)
+      return invalid(`feed ${name} pdf_buckets must be from 0 to 8`);
     if (name === "missing") return refused(`feed missing has no folder`);
     const roles: LocalFilesRole[] = [];
     const streamDerived = new Map<string, boolean>();
@@ -3078,6 +3098,7 @@ function prepareLocalFiles(
       roles.push(entry);
     }
     const feed: LocalFilesFeed = { name, buckets };
+    if (pdfBuckets !== 0) feed.pdfBuckets = pdfBuckets;
     if (roles.length) feed.roles = roles;
     feeds.push(feed);
   }
@@ -3822,9 +3843,7 @@ export function discover(
     return {
       discovery: {
         tables: [LOCAL_FILES_TABLE],
-        warnings: [
-          `feed ${feed}: 3 candidate files, 1 left out (1 other_type)`,
-        ],
+        warnings: [`feed ${feed}: 3 candidate files, 1 left out (1 pdf_off)`],
       },
       settings: s,
     };

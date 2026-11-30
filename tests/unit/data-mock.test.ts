@@ -2274,7 +2274,7 @@ describe("local_files", () => {
       }),
     ]);
     expect(tested.discovery.warnings).toEqual([
-      "feed notes: 3 candidate files, 1 left out (1 other_type)",
+      "feed notes: 3 candidate files, 1 left out (1 pdf_off)",
     ]);
     const created = create(lf());
     expect(created.kind).toBe("local_files");
@@ -2325,6 +2325,24 @@ describe("local_files", () => {
         }),
       ).message,
     ).toBe('feed notes role r match "[" is not a path.Match pattern');
+  });
+
+  it("creates PDF streams when pdfBuckets is 2", async () => {
+    const { localFilesStreamNames } = await import(
+      "../../mock/routes/data-sources"
+    );
+    const config = {
+      feeds: [{ name: "notes", buckets: 1, pdfBuckets: 2 }],
+      includeDerived: false,
+      allowEmpty: false,
+    };
+    const created = create({ localFiles: config });
+    expect(created.config).toEqual({ localFiles: config });
+    expect(localFilesStreamNames(config)).toEqual([
+      "notes_text",
+      "notes_pdf_1",
+      "notes_pdf_2",
+    ]);
   });
 
   it("refuses an update that changes anything but allowEmpty", () => {

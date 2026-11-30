@@ -20,7 +20,7 @@ function emptyRole(): LocalFilesRoleForm {
 }
 
 function emptyFeed(): LocalFilesFeedForm {
-  return { name: "", buckets: "1", roles: [] };
+  return { name: "", buckets: "1", pdfBuckets: "0", roles: [] };
 }
 
 export function LocalFilesFields({
@@ -118,6 +118,25 @@ export function LocalFilesFields({
                 {probs?.feeds[fi]?.buckets && (
                   <small className="error-text">
                     {probs.feeds[fi]!.buckets}
+                  </small>
+                )}
+              </label>
+              <label>
+                PDF streams
+                <input
+                  autoComplete="off"
+                  inputMode="numeric"
+                  placeholder="0"
+                  value={feed.pdfBuckets}
+                  disabled={locked}
+                  aria-invalid={!!probs?.feeds[fi]?.pdfBuckets}
+                  onChange={(e) =>
+                    patchFeed(fi, { pdfBuckets: e.target.value })
+                  }
+                />
+                {probs?.feeds[fi]?.pdfBuckets && (
+                  <small className="error-text">
+                    {probs.feeds[fi]!.pdfBuckets}
                   </small>
                 )}
               </label>

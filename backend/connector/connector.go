@@ -419,14 +419,16 @@ type LocalFile interface {
 // LocalFilesOptions is what a deployment sets for the local_files kind.
 // The API never carries them: a feed is a name under SourcesBase, Exclude
 // lists subfolders of a feed that another feed owns, MaxPerStream is
-// foundry.documents.max_per_stream and MaxBytes is
-// foundry.documents.max_bytes. The zero value reads /sources, caps a
-// stream at 1,000 files and keeps at most 1 MiB of a file's text.
+// foundry.documents.max_per_stream, MaxBytes is foundry.documents.max_bytes
+// and MaxPDFBytes is foundry.documents.max_pdf_bytes. The zero value reads
+// /sources, caps a stream at 1,000 files, keeps at most 1 MiB of a file's
+// text and leaves out a PDF over 3 MiB.
 type LocalFilesOptions struct {
 	SourcesBase  string
 	Exclude      map[string][]string
 	MaxPerStream int
 	MaxBytes     int64
+	MaxPDFBytes  int64
 	// Open opens a source file or a marker. Nil means os.Open.
 	Open func(path string) (LocalFile, error)
 }

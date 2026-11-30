@@ -766,6 +766,9 @@ export type LocalFilesFeed = {
   name?: string;
   // 1 to 8; 0 means 1.
   buckets?: number;
+  // 0 to 8; 0 (the default) leaves PDFs out. 1 → one <feed>_pdf stream;
+  // 2 to 8 → <feed>_pdf_1 .. _n.
+  pdfBuckets?: number;
   roles?: LocalFilesRole[];
 };
 /** v1LocalFilesOnly: one file a connector reads when only is set. */

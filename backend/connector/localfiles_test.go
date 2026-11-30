@@ -1206,7 +1206,7 @@ func TestLocalFilesReportCounts(t *testing.T) {
 	want := map[string]string{
 		"candidates": "3", "rows": "2", "offered": "2", "left_out": "9", "truncated": "1",
 		"left_out_dot_name": "2", "left_out_no_target": "1", "left_out_excluded_subfolder": "1",
-		"left_out_not_regular": "1", "left_out_other_type": "1", "left_out_derived_off": "1",
+		"left_out_not_regular": "1", "left_out_pdf_off": "1", "left_out_derived_off": "1",
 		"left_out_empty": "1", "left_out_not_utf8": "1",
 	}
 	for key, val := range want {
@@ -1498,7 +1498,7 @@ func TestLocalFilesReportDryRun(t *testing.T) {
 	if len(d.Warnings) != 1 || !strings.Contains(d.Warnings[0], "candidate files") || strings.Contains(d.Warnings[0], "not_utf8") {
 		t.Fatalf("warnings %#v", d.Warnings)
 	}
-	if !strings.Contains(d.Warnings[0], "1 other_type") || !strings.Contains(d.Warnings[0], "1 empty") || !strings.Contains(d.Warnings[0], "1 dot_name") {
+	if !strings.Contains(d.Warnings[0], "1 pdf_off") || !strings.Contains(d.Warnings[0], "1 empty") || !strings.Contains(d.Warnings[0], "1 dot_name") {
 		t.Fatalf("warnings %#v", d.Warnings)
 	}
 	if len(rec.paths) == 0 {

@@ -57,7 +57,7 @@ test("adds a connector, tests it, saves, and edits only allow empty", async ({
   await dialog(page).getByLabel("Name").first().fill("notes");
   await dialog(page).getByRole("button", { name: "Test connection" }).click();
   await expect(dialog(page)).toContainText(
-    "Feed notes: 3 candidate files, 1 left out (1 other_type).",
+    "Feed notes: 3 candidate files, 1 left out (1 pdf_off).",
   );
   await dialog(page)
     .getByRole("button", { name: "Connect and sync", exact: true })
