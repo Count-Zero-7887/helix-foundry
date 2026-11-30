@@ -26,7 +26,7 @@ import { connectorLabel } from "@/web/kit/SourceLogo";
 
 const baseForm = () => ({
   ...emptyLocalFilesForm(),
-  feeds: [{ name: "notes", buckets: "1", roles: [] }],
+  feeds: [{ name: "notes", buckets: "1", pdfBuckets: "0", roles: [] }],
 });
 
 describe("empty form and convert", () => {
@@ -44,6 +44,7 @@ describe("empty form and convert", () => {
         {
           name: "  notes  ",
           buckets: "",
+          pdfBuckets: "0",
           roles: [
             {
               role: "  transcript  ",
@@ -121,8 +122,8 @@ describe("only text", () => {
     const probs = localFilesProblems({
       ...baseForm(),
       feeds: [
-        { name: "notes", buckets: "1", roles: [] },
-        { name: "ideas", buckets: "1", roles: [] },
+        { name: "notes", buckets: "1", pdfBuckets: "0", roles: [] },
+        { name: "ideas", buckets: "1", pdfBuckets: "0", roles: [] },
       ],
       onlyText: "noslash",
     });
@@ -147,17 +148,29 @@ describe("only text", () => {
 
 describe("problems", () => {
   it.each([
-    ["capital feed", { name: "Notes", buckets: "1", roles: [] }, /letter/i],
+    [
+      "capital feed",
+      { name: "Notes", buckets: "1", pdfBuckets: "0", roles: [] },
+      /letter/i,
+    ],
     [
       "duplicate feed",
       [
-        { name: "notes", buckets: "1", roles: [] },
-        { name: "notes", buckets: "1", roles: [] },
+        { name: "notes", buckets: "1", pdfBuckets: "0", roles: [] },
+        { name: "notes", buckets: "1", pdfBuckets: "0", roles: [] },
       ],
       /already used/i,
     ],
-    ["buckets 0", { name: "notes", buckets: "0", roles: [] }, /1 to 8/i],
-    ["buckets 9", { name: "notes", buckets: "9", roles: [] }, /1 to 8/i],
+    [
+      "buckets 0",
+      { name: "notes", buckets: "0", pdfBuckets: "0", roles: [] },
+      /1 to 8/i,
+    ],
+    [
+      "buckets 9",
+      { name: "notes", buckets: "9", pdfBuckets: "0", roles: [] },
+      /1 to 8/i,
+    ],
   ])("%s", (_label, feeds, re) => {
     const form = {
       ...emptyLocalFilesForm(),
@@ -176,6 +189,7 @@ describe("problems", () => {
         {
           name: "notes",
           buckets: "1",
+          pdfBuckets: "0",
           roles: [
             { role: "Bad", match: "x.md", stream: "", derived: false },
             { role: "ok", match: "", stream: "", derived: false },
@@ -197,6 +211,7 @@ describe("problems", () => {
           {
             name: "notes",
             buckets: "1",
+            pdfBuckets: "0",
             roles: [
               {
                 role: "r",
@@ -221,6 +236,7 @@ describe("problems", () => {
         {
           name: "notes",
           buckets: "1",
+          pdfBuckets: "0",
           roles: [{ role: "r", match: "a.md", stream: "BAD", derived: false }],
         },
       ],
@@ -237,6 +253,7 @@ describe("problems", () => {
         {
           name: "notes",
           buckets: "1",
+          pdfBuckets: "0",
           roles: [
             { role: "a", match: "a.md", stream: "calls", derived: false },
             { role: "b", match: "b.md", stream: "calls", derived: true },
@@ -253,10 +270,11 @@ describe("problems", () => {
     const form = {
       ...emptyLocalFilesForm(),
       feeds: [
-        { name: "notes_calls", buckets: "1", roles: [] },
+        { name: "notes_calls", buckets: "1", pdfBuckets: "0", roles: [] },
         {
           name: "notes",
           buckets: "1",
+          pdfBuckets: "0",
           roles: [
             {
               role: "r",
@@ -281,8 +299,8 @@ describe("problems", () => {
     const leftOut = localFilesProblems({
       ...emptyLocalFilesForm(),
       feeds: [
-        { name: "notes", buckets: "1", roles: [] },
-        { name: "ideas", buckets: "1", roles: [] },
+        { name: "notes", buckets: "1", pdfBuckets: "0", roles: [] },
+        { name: "ideas", buckets: "1", pdfBuckets: "0", roles: [] },
       ],
       onlyText: "notes/a.md",
     });
@@ -319,6 +337,7 @@ describe("not problems", () => {
         {
           name: "notes",
           buckets: "1",
+          pdfBuckets: "0",
           roles: [
             { role: "r", match: "a.md", stream: "calls", derived: false },
           ],
@@ -326,6 +345,7 @@ describe("not problems", () => {
         {
           name: "ideas",
           buckets: "1",
+          pdfBuckets: "0",
           roles: [
             { role: "r", match: "a.md", stream: "calls", derived: false },
           ],
@@ -342,6 +362,7 @@ describe("not problems", () => {
         {
           name: "notes",
           buckets: "1",
+          pdfBuckets: "0",
           roles: [{ role: "r", match: "[", stream: "", derived: false }],
         },
       ],
@@ -356,9 +377,10 @@ describe("derived switch and clash", () => {
       {
         name: "a",
         buckets: "1",
+        pdfBuckets: "0",
         roles: [{ role: "r", match: "x.md", stream: "b_text", derived: true }],
       },
-      { name: "a_b", buckets: "1", roles: [] },
+      { name: "a_b", buckets: "1", pdfBuckets: "0", roles: [] },
     ];
     const off = localFilesProblems({
       ...emptyLocalFilesForm(),
@@ -384,8 +406,94 @@ describe("derived switch and clash", () => {
   });
 });
 
+describe("pdf buckets", () => {
+  it("sends pdfBuckets 2 and lists both PDF final streams", () => {
+    const form = {
+      ...emptyLocalFilesForm(),
+      feeds: [
+        {
+          name: "notes",
+          buckets: "1",
+          pdfBuckets: "2",
+          roles: [] as {
+            role: string;
+            match: string;
+            stream: string;
+            derived: boolean;
+          }[],
+        },
+      ],
+    };
+    expect(formToLocalFilesConfig(form).feeds?.[0]?.pdfBuckets).toBe(2);
+    expect(localFilesFinalStreams(form)).toEqual([
+      "notes_text",
+      "notes_pdf_1",
+      "notes_pdf_2",
+    ]);
+  });
+
+  it("keeps pdfBuckets on an allowEmpty-only edit", () => {
+    const stored = {
+      localFiles: {
+        feeds: [{ name: "notes", buckets: 1, pdfBuckets: 2 }],
+        includeDerived: false,
+        allowEmpty: false,
+      },
+    } as ConnectorConfig;
+    const form = {
+      ...emptyLocalFilesForm(),
+      feeds: [
+        {
+          name: "notes",
+          buckets: "1",
+          pdfBuckets: "2",
+          roles: [],
+        },
+      ],
+      allowEmpty: true,
+    };
+    const sent = localFilesEditConfig(stored, form) as {
+      localFiles: { allowEmpty: boolean; feeds: { pdfBuckets?: number }[] };
+    };
+    expect(sent.localFiles.allowEmpty).toBe(true);
+    expect(sent.localFiles.feeds[0]!.pdfBuckets).toBe(2);
+  });
+
+  it("flags pdfBuckets out of range and a pdf_1 clash when pdfBuckets is 2", () => {
+    const low = localFilesProblems({
+      ...emptyLocalFilesForm(),
+      feeds: [{ name: "notes", buckets: "1", pdfBuckets: "-1", roles: [] }],
+    });
+    expect(low.feeds[0]?.pdfBuckets).toMatch(/0 to 8/i);
+    const high = localFilesProblems({
+      ...emptyLocalFilesForm(),
+      feeds: [{ name: "notes", buckets: "1", pdfBuckets: "9", roles: [] }],
+    });
+    expect(high.feeds[0]?.pdfBuckets).toMatch(/0 to 8/i);
+    const clash = localFilesProblems({
+      ...emptyLocalFilesForm(),
+      feeds: [
+        {
+          name: "notes",
+          buckets: "1",
+          pdfBuckets: "2",
+          roles: [
+            {
+              role: "extra",
+              match: "x.md",
+              stream: "pdf_1",
+              derived: false,
+            },
+          ],
+        },
+      ],
+    });
+    expect(clash.streams).toMatch(/notes_pdf_1/);
+  });
+});
+
 describe("edit config", () => {
-  it("sends the stored config with only allowEmpty changed, keeping unknown fields", () => {
+  it("sends the stored config with only allowEmpty changed, keeping pdfBuckets", () => {
     const stored = {
       localFiles: {
         feeds: [
@@ -393,7 +501,6 @@ describe("edit config", () => {
             name: "notes",
             buckets: 2,
             roles: [{ role: "r", match: "a.md" }],
-            // A field this form does not know (C3).
             pdfBuckets: 2,
           },
         ],
@@ -408,6 +515,7 @@ describe("edit config", () => {
         {
           name: "changed",
           buckets: "1",
+          pdfBuckets: "0",
           roles: [{ role: "other", match: "b.md", stream: "", derived: false }],
         },
       ],

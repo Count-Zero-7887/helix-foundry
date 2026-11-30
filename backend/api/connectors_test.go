@@ -1238,7 +1238,7 @@ func TestLocalFilesConnectorAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	warnings := tested.GetDiscovery().GetWarnings()
-	if len(warnings) == 0 || !strings.Contains(warnings[0], "candidate files") || !strings.Contains(warnings[0], "1 other_type") {
+	if len(warnings) == 0 || !strings.Contains(warnings[0], "candidate files") || !strings.Contains(warnings[0], "1 pdf_off") {
 		t.Fatalf("warnings %#v", warnings)
 	}
 	for _, p := range opened {
@@ -1281,11 +1281,13 @@ func TestLocalFilesConnectorAPI(t *testing.T) {
 	stream.GetLocalFiles().Feeds[0].Roles[0].Stream = "other"
 	buckets := localFilesConfig(true)
 	buckets.GetLocalFiles().Feeds[0].Buckets = 2
+	pdfBuckets := localFilesConfig(true)
+	pdfBuckets.GetLocalFiles().Feeds[0].PdfBuckets = 1
 	only := localFilesConfig(true)
 	only.GetLocalFiles().Only = []*foundryv1.LocalFilesOnly{{Feed: "notes", Path: "hello.md"}}
 	derived := localFilesConfig(true)
 	derived.GetLocalFiles().IncludeDerived = true
-	for _, cfg := range []*foundryv1.ConnectorConfig{renamed, role, stream, buckets, only, derived} {
+	for _, cfg := range []*foundryv1.ConnectorConfig{renamed, role, stream, buckets, pdfBuckets, only, derived} {
 		_, err := s.UpdateConnector(ctx, &foundryv1.UpdateConnectorRequest{WorkspaceId: "ws-1", Id: id, Config: cfg})
 		if status.Code(err) != codes.InvalidArgument || !strings.Contains(status.Convert(err).Message(), "allow_empty") {
 			t.Fatalf("update %v err %v", cfg.GetLocalFiles(), err)
@@ -1371,4 +1373,93 @@ func localFilesRead(t *testing.T, kind connector.Kind, raw json.RawMessage) (str
 	slices.Sort(sink.lines)
 	slices.Sort(names)
 	return strings.Join(sink.lines, "\n"), strings.Join(names, ",")
+}
+
+// Test 16: create with pdf_buckets 1, read it back, refuse changing it.
+func TestLocalFilesPDFBucketsAPI(t *testing.T) {
+	base := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(base, "notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "notes", "hello.md"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "notes", "guide.pdf"), []byte("%PDF-1.4\nok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, _, _ := connectorService(t, "http://unused", freePlan)
+	s.deps.ConnectorCatalog = s.deps.ConnectorCatalog.WithLocalFiles(connector.LocalFilesOptions{
+		SourcesBase: base, MaxPerStream: 1000, MaxPDFBytes: 3 << 20,
+	})
+	ctx := context.Background()
+	cfg := &foundryv1.ConnectorConfig{Kind: &foundryv1.ConnectorConfig_LocalFiles{LocalFiles: &foundryv1.LocalFilesConnectorConfig{
+		Feeds: []*foundryv1.LocalFilesFeed{{Name: "notes", Buckets: 1, PdfBuckets: 1}},
+	}}}
+	created, err := s.CreateConnector(ctx, &foundryv1.CreateConnectorRequest{WorkspaceId: "ws-1", Name: "Notes", Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := created.GetConnector().GetConfig().GetLocalFiles().GetFeeds()[0]
+	if got.GetPdfBuckets() != 1 || got.GetBuckets() != 1 {
+		t.Fatalf("created feed %#v", got)
+	}
+	read, err := s.GetConnector(ctx, &foundryv1.GetConnectorRequest{WorkspaceId: "ws-1", Id: created.GetConnector().GetId()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.GetConnector().GetConfig().GetLocalFiles().GetFeeds()[0].GetPdfBuckets() != 1 {
+		t.Fatalf("read %#v", read.GetConnector().GetConfig())
+	}
+	change := &foundryv1.ConnectorConfig{Kind: &foundryv1.ConnectorConfig_LocalFiles{LocalFiles: &foundryv1.LocalFilesConnectorConfig{
+		Feeds: []*foundryv1.LocalFilesFeed{{Name: "notes", Buckets: 1, PdfBuckets: 2}},
+	}}}
+	_, err = s.UpdateConnector(ctx, &foundryv1.UpdateConnectorRequest{WorkspaceId: "ws-1", Id: created.GetConnector().GetId(), Config: change})
+	if status.Code(err) != codes.InvalidArgument || !strings.Contains(status.Convert(err).Message(), "allow_empty") {
+		t.Fatalf("change pdf_buckets err %v", err)
+	}
+}
+
+// Test 19 API: stored settings with stream pdf_1 and no pdf_buckets; allow_empty alone is accepted.
+func TestLocalFilesPDFLegacyAllowEmptyAPI(t *testing.T) {
+	base := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(base, "notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "notes", "page.md"), []byte("page\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "notes", "guide.pdf"), []byte("%PDF-1.4\nok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, store, _ := connectorService(t, "http://unused", freePlan)
+	s.deps.ConnectorCatalog = s.deps.ConnectorCatalog.WithLocalFiles(connector.LocalFilesOptions{
+		SourcesBase: base, MaxPerStream: 1000, MaxPDFBytes: 3 << 20,
+	})
+	ctx := context.Background()
+	feed := &foundryv1.LocalFilesFeed{
+		Name: "notes", Buckets: 1,
+		Roles: []*foundryv1.LocalFilesRole{{Role: "x", Match: "page.md", Stream: "pdf_1"}},
+	}
+	cfg := &foundryv1.ConnectorConfig{Kind: &foundryv1.ConnectorConfig_LocalFiles{LocalFiles: &foundryv1.LocalFilesConnectorConfig{
+		Feeds: []*foundryv1.LocalFilesFeed{feed},
+	}}}
+	created, err := s.CreateConnector(ctx, &foundryv1.CreateConnectorRequest{WorkspaceId: "ws-1", Name: "Notes", Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.GetConnector().GetId()
+	if bytes.Contains(store.rows[id].Config, []byte("pdf_buckets")) {
+		t.Fatalf("stored added pdf_buckets: %s", store.rows[id].Config)
+	}
+	edit := &foundryv1.ConnectorConfig{Kind: &foundryv1.ConnectorConfig_LocalFiles{LocalFiles: &foundryv1.LocalFilesConnectorConfig{
+		AllowEmpty: true,
+		Feeds: []*foundryv1.LocalFilesFeed{{
+			Name: "notes", Buckets: 1,
+			Roles: []*foundryv1.LocalFilesRole{{Role: "x", Match: "page.md", Stream: "pdf_1"}},
+		}},
+	}}}
+	updated, err := s.UpdateConnector(ctx, &foundryv1.UpdateConnectorRequest{WorkspaceId: "ws-1", Id: id, Config: edit})
+	if err != nil || !updated.GetConnector().GetConfig().GetLocalFiles().GetAllowEmpty() {
+		t.Fatalf("allow_empty update = %v %v", updated, err)
+	}
 }

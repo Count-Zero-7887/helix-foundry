@@ -328,6 +328,10 @@ message LocalFilesFeed {
   // The first rule whose match fits the file's name sets its role.
   // No match means the role unknown.
   repeated LocalFilesRole roles = 3;
+  // 0 to 8. 0 (the default) leaves the feed's PDFs out. 1 puts them in one
+  // <feed>_pdf stream. 2 to 8 split them across <feed>_pdf_1 to
+  // <feed>_pdf_<n> by the file's id.
+  int32 pdf_buckets = 4;
 }
 
 // LocalFilesRole maps a file name to a role and, optionally, a stream.

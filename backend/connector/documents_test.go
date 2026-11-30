@@ -27,7 +27,7 @@ var documentKinds = map[string]struct {
 	"google": {settings: json.RawMessage(`{"subject":"ada@acme.com","event_days":90}`), keys: map[string][]string{
 		"users": {"user_id"}, "files": {"file_id"}, "calendars": {"calendar_id"},
 		"calendar_events": {"event_id"}, "event_attendees": {"event_id", "email"}}},
-	"local_files": {settings: json.RawMessage(`{"feeds":[{"name":"notes","buckets":2,"roles":[{"role":"transcript","match":"transcript.md","stream":"calls"},{"role":"outline","match":"outline.md","stream":"made","derived":true},{"role":"notes","match":"notes.md","derived":true}]}],"include_derived":true}`), keys: map[string][]string{
+	"local_files": {settings: json.RawMessage(`{"feeds":[{"name":"notes","buckets":2,"pdf_buckets":1,"roles":[{"role":"transcript","match":"transcript.md","stream":"calls"},{"role":"outline","match":"outline.md","stream":"made","derived":true},{"role":"notes","match":"notes.md","derived":true}]}],"include_derived":true}`), keys: map[string][]string{
 		"files": {"id"}}},
 	"attio": {settings: json.RawMessage(`{}`), keys: map[string][]string{
 		"workspace_members": {"workspace_member_id"}, "objects": {"object_id"}, "lists": {"list_id"}, "notes": {"note_id"},

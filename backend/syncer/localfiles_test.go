@@ -648,3 +648,284 @@ func TestLocalFilesReportEngineEmptyAfterRead(t *testing.T) {
 	}
 	_ = f2
 }
+
+const madeUpPDF = "%PDF-1.4\nmade-up pdf body\n"
+
+func pdfExternalID(t *testing.T, f fixture, rel string) string {
+	t.Helper()
+	row := fileRow(t, f, rel)
+	return row["id"].(string)
+}
+
+// Test 8 through the sync engine: a zero-byte PDF beside one other file.
+func TestLocalFilesPDFEmptyEngine(t *testing.T) {
+	base := t.TempDir()
+	notes := filepath.Join(base, "notes")
+	writeAt(t, filepath.Join(notes, "page.md"), "page\n", time.Time{})
+	writeAt(t, filepath.Join(notes, "empty.pdf"), "", time.Time{})
+	settings := connector.LocalFilesSettings{Feeds: []connector.LocalFilesFeed{{Name: "notes", Buckets: 1, PdfBuckets: 1}}}
+	f, _ := newLocalFixture(t, base, settings)
+	f.run(t, "sync-1")
+	if rowStill(t, f, "empty.pdf") {
+		t.Fatal("empty pdf has a row")
+	}
+	if _, text := heldText(t, f, "notes_text", "page.md"); !strings.HasSuffix(text, "page\n") {
+		t.Fatalf("page %q", text)
+	}
+	f.run(t, "sync-2")
+	if rowStill(t, f, "empty.pdf") {
+		t.Fatal("empty pdf has a row after second sync")
+	}
+	if _, text := heldText(t, f, "notes_text", "page.md"); !strings.HasSuffix(text, "page\n") {
+		t.Fatalf("page after second %q", text)
+	}
+}
+
+// Tests 1–4 through the sync engine for PDFs.
+func TestLocalFilesPDFSyncEngine(t *testing.T) {
+	base := t.TempDir()
+	notes := filepath.Join(base, "notes")
+	at := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	writeAt(t, filepath.Join(notes, "page.md"), "page\n", at)
+	writeAt(t, filepath.Join(notes, "guide.pdf"), madeUpPDF, at)
+	settings := connector.LocalFilesSettings{Feeds: []connector.LocalFilesFeed{{Name: "notes", Buckets: 1, PdfBuckets: 1}}}
+	f, counter := newLocalFixture(t, base, settings)
+	res := f.run(t, "sync-1")
+	if res.Mode != model.ConnectorSyncFull || counter.writes != 2 || counter.puts != 2 {
+		t.Fatalf("first mode %s writes %d puts %d", res.Mode, counter.writes, counter.puts)
+	}
+	pdfID := pdfExternalID(t, f, "guide.pdf")
+	pdfText := f.held(t, "notes_pdf")[pdfID]
+	if pdfText != madeUpPDF {
+		t.Fatalf("pdf text %q", pdfText)
+	}
+	if _, text := heldText(t, f, "notes_text", "page.md"); !strings.HasSuffix(text, "page\n") {
+		t.Fatalf("page %q", text)
+	}
+	storeID := docStoreID(f, "notes_pdf", pdfID)
+	counter.reset()
+	res = f.run(t, "sync-2")
+	if len(res.Changed) != 0 || counter.writes != 2 || counter.puts != 0 || docStoreID(f, "notes_pdf", pdfID) != storeID {
+		t.Fatalf("second changed %v writes %d puts %d", res.Changed, counter.writes, counter.puts)
+	}
+
+	edited := madeUpPDF + "edited\n"
+	writeAt(t, filepath.Join(notes, "guide.pdf"), edited, time.Time{})
+	counter.reset()
+	f.run(t, "sync-3")
+	if counter.puts != 1 || f.held(t, "notes_pdf")[pdfID] != edited {
+		t.Fatalf("edit puts %d text %q", counter.puts, f.held(t, "notes_pdf")[pdfID])
+	}
+	storeID = docStoreID(f, "notes_pdf", pdfID)
+
+	start := time.Date(2026, 6, 2, 1, 2, 3, 123456000, time.UTC)
+	writeAt(t, filepath.Join(notes, "guide.pdf"), edited, start)
+	f.run(t, "sync-4")
+	hash := fileRow(t, f, "guide.pdf")["content_sha256"]
+	writeAt(t, filepath.Join(notes, "guide.pdf"), edited, start.Add(time.Second))
+	counter.reset()
+	f.run(t, "sync-5")
+	moved := fileAt(t, filepath.Join(notes, "guide.pdf"))
+	if counter.puts != 1 || fileRow(t, f, "guide.pdf")["content_sha256"] != hash {
+		t.Fatalf("time puts %d hash %v", counter.puts, fileRow(t, f, "guide.pdf")["content_sha256"])
+	}
+	if !docAt(f, "notes_pdf", pdfID).Equal(moved) {
+		t.Fatalf("stored at %s want %s", docAt(f, "notes_pdf", pdfID), moved)
+	}
+	if docStoreID(f, "notes_pdf", pdfID) != storeID {
+		t.Fatal("time-only change replaced the document instead of updating in place")
+	}
+
+	if err := os.Rename(filepath.Join(notes, "guide.pdf"), filepath.Join(notes, "renamed.pdf")); err != nil {
+		t.Fatal(err)
+	}
+	counter.reset()
+	f.run(t, "sync-6")
+	live := f.held(t, "notes_pdf")
+	if live[pdfID] != "" {
+		t.Fatalf("old pdf still held %#v", live)
+	}
+	newID := pdfExternalID(t, f, "renamed.pdf")
+	if live[newID] != edited || len(live) != 1 {
+		t.Fatalf("held after rename %#v", live)
+	}
+}
+
+// Test 20: PDF grows or empties mid-pass with an only list; held state is kept.
+func TestLocalFilesPDFMidReadOnly(t *testing.T) {
+	base := t.TempDir()
+	notes := filepath.Join(base, "notes")
+	path := filepath.Join(notes, "guide.pdf")
+	writeAt(t, path, madeUpPDF, time.Time{})
+	settings := connector.LocalFilesSettings{
+		Feeds: []connector.LocalFilesFeed{{Name: "notes", Buckets: 1, PdfBuckets: 1}},
+		Only:  []connector.LocalFilesOnly{{Feed: "notes", Path: "guide.pdf"}},
+	}
+	const limit int64 = 40
+	f, _ := newLocalFixtureOpts(t, base, settings, connector.LocalFilesOptions{MaxPDFBytes: limit})
+	f.run(t, "sync-1")
+	pdfID := pdfExternalID(t, f, "guide.pdf")
+	held := f.held(t, "notes_pdf")[pdfID]
+	rowBefore := fileRow(t, f, "guide.pdf")
+
+	grow := func(path string) (connector.LocalFile, error) {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		if filepath.Base(path) == "guide.pdf" {
+			huge := madeUpPDF + strings.Repeat("Z", int(limit*4))
+			if err := os.WriteFile(path, []byte(huge), 0o644); err != nil {
+				f.Close()
+				return nil, err
+			}
+		}
+		return f, nil
+	}
+	opts := connector.LocalFilesOptions{SourcesBase: base, MaxPerStream: 1000, MaxPDFBytes: limit, Open: grow}
+	cat := connector.NewCatalog(connector.DefaultEndpoints(), connector.Guard{}, connector.S3Options{}, connector.EventsOptions{}).
+		WithLocalFiles(opts)
+	kind, err := cat.Kind("local_files")
+	if err != nil {
+		t.Fatal(err)
+	}
+	counter := &countingPass{PassKind: kind.(connector.PassKind)}
+	f.syncer.Catalog = connector.NewCatalogOf(counter)
+	_, err = f.syncer.Run(context.Background(), newSync("sync-2"))
+	if err == nil {
+		t.Fatal("expected failure when only PDF grew")
+	}
+	if f.held(t, "notes_pdf")[pdfID] != held {
+		t.Fatalf("held changed")
+	}
+	if fileRow(t, f, "guide.pdf")["content_sha256"] != rowBefore["content_sha256"] {
+		t.Fatal("table changed on failed pass")
+	}
+
+	writeAt(t, path, madeUpPDF, time.Time{})
+	opts.Open = nil
+	cat = connector.NewCatalog(connector.DefaultEndpoints(), connector.Guard{}, connector.S3Options{}, connector.EventsOptions{}).
+		WithLocalFiles(opts)
+	kind, err = cat.Kind("local_files")
+	if err != nil {
+		t.Fatal(err)
+	}
+	counter.PassKind = kind.(connector.PassKind)
+	f.syncer.Catalog = connector.NewCatalogOf(counter)
+	counter.reset()
+	f.run(t, "sync-3")
+	live := f.held(t, "notes_pdf")
+	if len(live) != 1 || live[pdfID] != madeUpPDF {
+		t.Fatalf("after restore %#v", live)
+	}
+
+	emptyOpen := func(p string) (connector.LocalFile, error) {
+		f, err := os.Open(p)
+		if err != nil {
+			return nil, err
+		}
+		if filepath.Base(p) == "guide.pdf" {
+			if err := os.WriteFile(p, nil, 0o644); err != nil {
+				f.Close()
+				return nil, err
+			}
+		}
+		return f, nil
+	}
+	opts.Open = emptyOpen
+	cat = connector.NewCatalog(connector.DefaultEndpoints(), connector.Guard{}, connector.S3Options{}, connector.EventsOptions{}).
+		WithLocalFiles(opts)
+	kind, err = cat.Kind("local_files")
+	if err != nil {
+		t.Fatal(err)
+	}
+	counter.PassKind = kind.(connector.PassKind)
+	f.syncer.Catalog = connector.NewCatalogOf(counter)
+	_, err = f.syncer.Run(context.Background(), newSync("sync-4"))
+	if err == nil {
+		t.Fatal("expected failure when only PDF emptied")
+	}
+	if f.held(t, "notes_pdf")[pdfID] != madeUpPDF {
+		t.Fatal("held lost on empty mid-read")
+	}
+}
+
+// Test 21: mid-read without only — leave out with another file; fail when alone.
+func TestLocalFilesPDFMidReadLeaveOut(t *testing.T) {
+	base := t.TempDir()
+	notes := filepath.Join(base, "notes")
+	path := filepath.Join(notes, "guide.pdf")
+	writeAt(t, filepath.Join(notes, "page.md"), "page\n", time.Time{})
+	writeAt(t, path, madeUpPDF, time.Time{})
+	settings := connector.LocalFilesSettings{Feeds: []connector.LocalFilesFeed{{Name: "notes", Buckets: 1, PdfBuckets: 1}}}
+	const limit int64 = 40
+	f, _ := newLocalFixtureOpts(t, base, settings, connector.LocalFilesOptions{MaxPDFBytes: limit})
+	f.run(t, "sync-1")
+	pdfID := pdfExternalID(t, f, "guide.pdf")
+
+	grow := func(p string) (connector.LocalFile, error) {
+		file, err := os.Open(p)
+		if err != nil {
+			return nil, err
+		}
+		if filepath.Base(p) == "guide.pdf" {
+			huge := madeUpPDF + strings.Repeat("Z", int(limit*4))
+			if err := os.WriteFile(p, []byte(huge), 0o644); err != nil {
+				file.Close()
+				return nil, err
+			}
+		}
+		return file, nil
+	}
+	opts := connector.LocalFilesOptions{SourcesBase: base, MaxPerStream: 1000, MaxPDFBytes: limit, Open: grow}
+	cat := connector.NewCatalog(connector.DefaultEndpoints(), connector.Guard{}, connector.S3Options{}, connector.EventsOptions{}).
+		WithLocalFiles(opts)
+	kind, err := cat.Kind("local_files")
+	if err != nil {
+		t.Fatal(err)
+	}
+	counter := &countingPass{PassKind: kind.(connector.PassKind)}
+	f.syncer.Catalog = connector.NewCatalogOf(counter)
+	f.run(t, "sync-2")
+	live := f.held(t, "notes_pdf")
+	if live[pdfID] != "" {
+		t.Fatalf("pdf should be removed %#v", live)
+	}
+	if _, text := heldText(t, f, "notes_text", "page.md"); !strings.HasSuffix(text, "page\n") {
+		t.Fatalf("page %q", text)
+	}
+
+	// Alone in the feed: restore PDF, remove page, sync to hold only PDF, then grow.
+	writeAt(t, path, madeUpPDF, time.Time{})
+	if err := os.Remove(filepath.Join(notes, "page.md")); err != nil {
+		t.Fatal(err)
+	}
+	opts.Open = nil
+	cat = connector.NewCatalog(connector.DefaultEndpoints(), connector.Guard{}, connector.S3Options{}, connector.EventsOptions{}).
+		WithLocalFiles(opts)
+	kind, err = cat.Kind("local_files")
+	if err != nil {
+		t.Fatal(err)
+	}
+	counter.PassKind = kind.(connector.PassKind)
+	f.syncer.Catalog = connector.NewCatalogOf(counter)
+	f.run(t, "sync-3")
+	pdfID = pdfExternalID(t, f, "guide.pdf")
+	held := f.held(t, "notes_pdf")[pdfID]
+	opts.Open = grow
+	cat = connector.NewCatalog(connector.DefaultEndpoints(), connector.Guard{}, connector.S3Options{}, connector.EventsOptions{}).
+		WithLocalFiles(opts)
+	kind, err = cat.Kind("local_files")
+	if err != nil {
+		t.Fatal(err)
+	}
+	counter.PassKind = kind.(connector.PassKind)
+	f.syncer.Catalog = connector.NewCatalogOf(counter)
+	_, err = f.syncer.Run(context.Background(), newSync("sync-4"))
+	if err == nil || !strings.Contains(err.Error(), "has no files") {
+		t.Fatalf("err %v", err)
+	}
+	if f.held(t, "notes_pdf")[pdfID] != held {
+		t.Fatal("held pdf lost when feed emptied mid-read")
+	}
+}

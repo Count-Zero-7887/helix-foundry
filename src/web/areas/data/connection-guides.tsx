@@ -459,8 +459,10 @@ GRANT SELECT ON app.* TO 'foundry'@'%';`}</pre>
         </li>
         <li>
           Foundry takes <code>.md</code>, <code>.markdown</code> and{" "}
-          <code>.txt</code> files. It leaves out other types, names that start
-          with a dot, links with no target, and text that is not UTF-8.
+          <code>.txt</code> files. Set PDF streams above zero to also take{" "}
+          <code>.pdf</code> files into streams of their own. It leaves out other
+          types, names that start with a dot, links with no target, and text
+          that is not UTF-8.
         </li>
         <li>
           After you create the connector, these settings cannot change, except

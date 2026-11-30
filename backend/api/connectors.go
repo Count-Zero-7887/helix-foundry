@@ -673,7 +673,7 @@ func sourceFromProto(catalog *connector.Catalog, cfg *foundryv1.ConnectorConfig)
 		}
 		lf := connector.LocalFilesSettings{IncludeDerived: c.GetIncludeDerived(), AllowEmpty: c.GetAllowEmpty()}
 		for _, f := range c.GetFeeds() {
-			feed := connector.LocalFilesFeed{Name: f.GetName(), Buckets: int(f.GetBuckets())}
+			feed := connector.LocalFilesFeed{Name: f.GetName(), Buckets: int(f.GetBuckets()), PdfBuckets: int(f.GetPdfBuckets())}
 			for _, r := range f.GetRoles() {
 				feed.Roles = append(feed.Roles, connector.LocalFilesRole{
 					Role: r.GetRole(), Match: r.GetMatch(), Stream: r.GetStream(), Derived: r.GetDerived(),
@@ -809,7 +809,7 @@ func configToProto(kind string, settings json.RawMessage) (*foundryv1.ConnectorC
 		}
 		out := &foundryv1.LocalFilesConnectorConfig{IncludeDerived: lf.IncludeDerived, AllowEmpty: lf.AllowEmpty}
 		for _, f := range lf.Feeds {
-			feed := &foundryv1.LocalFilesFeed{Name: f.Name, Buckets: int32(f.Buckets)}
+			feed := &foundryv1.LocalFilesFeed{Name: f.Name, Buckets: int32(f.Buckets), PdfBuckets: int32(f.PdfBuckets)}
 			for _, r := range f.Roles {
 				feed.Roles = append(feed.Roles, &foundryv1.LocalFilesRole{Role: r.Role, Match: r.Match, Stream: r.Stream, Derived: r.Derived})
 			}

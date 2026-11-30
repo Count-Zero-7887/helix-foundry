@@ -37,7 +37,10 @@ const (
 	// catalog is built without one. Stored text keeps at most this many
 	// bytes of a file; the row's size and digest still cover the whole file.
 	localFilesMaxBytesDefault int64 = 1 << 20
-	localFilesTable                 = "files"
+	// localFilesMaxPDFBytesDefault is foundry.documents.max_pdf_bytes when a
+	// catalog is built without one. A PDF over this size is left out.
+	localFilesMaxPDFBytesDefault int64 = 3 << 20
+	localFilesTable                    = "files"
 	// localFilesMarker proves an empty feed folder is the source and not an
 	// unmounted folder. It is opened and never imported.
 	localFilesMarker       = ".foundry-source"
@@ -47,17 +50,19 @@ const (
 // Left-out reasons, in the order they are applied and logged.
 var localLeftOutReasons = []string{
 	"dot_name", "no_target", "excluded_subfolder", "not_regular",
-	"other_type", "derived_off", "not_selected", "empty", "not_utf8",
+	"pdf_off", "other_type", "pdf_derived", "derived_off", "not_selected",
+	"empty", "pdf_over_size", "not_utf8",
 }
 
 type localLeftOut struct {
-	DotName, NoTarget, ExcludedSubfolder, NotRegular, OtherType int
-	DerivedOff, NotSelected, Empty, NotUTF8                     int
+	DotName, NoTarget, ExcludedSubfolder, NotRegular, PdfOff, OtherType int
+	PdfDerived, DerivedOff, NotSelected, Empty, PdfOverSize, NotUTF8    int
 }
 
 func (l localLeftOut) total() int {
 	return l.DotName + l.NoTarget + l.ExcludedSubfolder + l.NotRegular +
-		l.OtherType + l.DerivedOff + l.NotSelected + l.Empty + l.NotUTF8
+		l.PdfOff + l.OtherType + l.PdfDerived + l.DerivedOff + l.NotSelected +
+		l.Empty + l.PdfOverSize + l.NotUTF8
 }
 
 func (l localLeftOut) count(reason string) int {
@@ -70,14 +75,20 @@ func (l localLeftOut) count(reason string) int {
 		return l.ExcludedSubfolder
 	case "not_regular":
 		return l.NotRegular
+	case "pdf_off":
+		return l.PdfOff
 	case "other_type":
 		return l.OtherType
+	case "pdf_derived":
+		return l.PdfDerived
 	case "derived_off":
 		return l.DerivedOff
 	case "not_selected":
 		return l.NotSelected
 	case "empty":
 		return l.Empty
+	case "pdf_over_size":
+		return l.PdfOverSize
 	case "not_utf8":
 		return l.NotUTF8
 	default:
@@ -158,6 +169,13 @@ func (k *localFilesKind) maxBytes() int64 {
 	return k.opts.MaxBytes
 }
 
+func (k *localFilesKind) maxPDFBytes() int64 {
+	if k.opts.MaxPDFBytes < 1 {
+		return localFilesMaxPDFBytesDefault
+	}
+	return k.opts.MaxPDFBytes
+}
+
 // LocalFilesSettings are a local_files connector's settings. There is no
 // credential. After creation only AllowEmpty may change.
 type LocalFilesSettings struct {
@@ -169,9 +187,12 @@ type LocalFilesSettings struct {
 
 // LocalFilesFeed is one folder under the deployment's sources base.
 type LocalFilesFeed struct {
-	Name    string           `json:"name"`
-	Buckets int              `json:"buckets"`
-	Roles   []LocalFilesRole `json:"roles,omitempty"`
+	Name    string `json:"name"`
+	Buckets int    `json:"buckets"`
+	// PdfBuckets is 0 to 8. 0 leaves PDFs out (the default). 1 puts them in
+	// one <feed>_pdf stream; 2 to 8 split them across <feed>_pdf_1 .. _n.
+	PdfBuckets int              `json:"pdf_buckets,omitempty"`
+	Roles      []LocalFilesRole `json:"roles,omitempty"`
 }
 
 // LocalFilesRole is the first matching rule for a file's name.
@@ -190,11 +211,13 @@ type LocalFilesOnly struct {
 }
 
 var (
-	localNamePattern   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,19}$`)
-	localStreamPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,10}$`)
-	errLocalChanged    = errors.New("changed while it was read")
-	errLocalOutside    = errors.New("outside the feed folder")
-	errLocalUTF8       = errors.New("not UTF-8")
+	localNamePattern    = regexp.MustCompile(`^[a-z][a-z0-9_]{0,19}$`)
+	localStreamPattern  = regexp.MustCompile(`^[a-z][a-z0-9_]{0,10}$`)
+	errLocalChanged     = errors.New("changed while it was read")
+	errLocalOutside     = errors.New("outside the feed folder")
+	errLocalUTF8        = errors.New("not UTF-8")
+	errLocalEmpty       = errors.New("empty")
+	errLocalPDFOverSize = errors.New("over the PDF size limit")
 )
 
 // LocalFilesEdit reports whether next may replace a stored local_files
@@ -320,7 +343,14 @@ func (k *localFilesKind) SyncPass(ctx context.Context, src Source, tables []Tabl
 		}
 		rep := byFeed[file.feed]
 		if result.leftOut {
-			rep.left.NotUTF8++
+			switch result.leftReason {
+			case "empty":
+				rep.left.Empty++
+			case "pdf_over_size":
+				rep.left.PdfOverSize++
+			default:
+				rep.left.NotUTF8++
+			}
 			continue
 		}
 		rep.rows++
@@ -442,10 +472,10 @@ func (k *localFilesKind) settings(src Source) (LocalFilesSettings, []Stream, err
 	if src.Secret != "" {
 		return LocalFilesSettings{}, nil, invalid("a local files connector takes no key")
 	}
-	return explainLocalSettings(src.Settings)
+	return explainLocalSettings(src.Settings, k.maxPDFBytes())
 }
 
-func explainLocalSettings(raw json.RawMessage) (LocalFilesSettings, []Stream, error) {
+func explainLocalSettings(raw json.RawMessage, maxPDFBytes int64) (LocalFilesSettings, []Stream, error) {
 	dec := json.NewDecoder(bytes.NewReader(orEmpty(raw)))
 	dec.DisallowUnknownFields()
 	var settings LocalFilesSettings
@@ -474,6 +504,9 @@ func explainLocalSettings(raw json.RawMessage) (LocalFilesSettings, []Stream, er
 		}
 		if feed.Buckets < 1 || feed.Buckets > 8 {
 			return LocalFilesSettings{}, nil, invalid("feed %s buckets must be from 1 to 8", feed.Name)
+		}
+		if feed.PdfBuckets < 0 || feed.PdfBuckets > 8 {
+			return LocalFilesSettings{}, nil, invalid("feed %s pdf_buckets must be from 0 to 8", feed.Name)
 		}
 		streamDerived := map[string]bool{}
 		for _, role := range feed.Roles {
@@ -518,7 +551,7 @@ func explainLocalSettings(raw json.RawMessage) (LocalFilesSettings, []Stream, er
 			return LocalFilesSettings{}, nil, invalid("only must name exactly this connector's feeds, no feed missing or extra")
 		}
 	}
-	streams, err := localStreams(settings)
+	streams, err := localStreams(settings, maxPDFBytes)
 	if err != nil {
 		return LocalFilesSettings{}, nil, err
 	}
@@ -564,10 +597,10 @@ func cleanExcludePath(p string) (string, error) {
 	return cleaned, nil
 }
 
-func localStreams(settings LocalFilesSettings) ([]Stream, error) {
+func localStreams(settings LocalFilesSettings, maxPDFBytes int64) ([]Stream, error) {
 	var out []Stream
 	seen := map[string]bool{}
-	add := func(feed, name, what string) error {
+	add := func(feed, name, what string, format Format, description string) error {
 		if seen[name] {
 			return invalid("stream %s is used by more than one feed", name)
 		}
@@ -576,10 +609,21 @@ func localStreams(settings LocalFilesSettings) ([]Stream, error) {
 		}
 		seen[name] = true
 		out = append(out, Stream{
-			Name: name, Table: localFilesTable, Title: feed + " " + what, Format: Markdown,
-			Description: "Markdown files from the " + feed + " feed (" + what + "). Each document starts with the file's feed path, modification time and role.",
+			Name: name, Table: localFilesTable, Title: feed + " " + what, Format: format,
+			Description: description,
 		})
 		return nil
+	}
+	addText := func(feed, name, what string) error {
+		return add(feed, name, what, Markdown,
+			"Markdown files from the "+feed+" feed ("+what+"). Each document starts with the file's feed path, modification time and role.")
+	}
+	pdfLimit := formatLocalPDFLimit(maxPDFBytes)
+	addPDF := func(feed, name, what string) error {
+		return add(feed, name, what, PDF,
+			"Each PDF of at most "+pdfLimit+" from the "+feed+" feed, stored as the file itself: "+
+				"its text is read once, page by page, as an uploaded PDF's is. A scan with no text layer, or an "+
+				"encrypted or damaged PDF, is kept but has no text to read.")
 	}
 	for _, feed := range settings.Feeds {
 		named := map[string]bool{}
@@ -602,28 +646,47 @@ func localStreams(settings LocalFilesSettings) ([]Stream, error) {
 			if named[stream] && !settings.IncludeDerived {
 				continue
 			}
-			if err := add(feed.Name, feed.Name+"_"+stream, stream); err != nil {
+			if err := addText(feed.Name, feed.Name+"_"+stream, stream); err != nil {
 				return nil, err
 			}
 		}
 		if feed.Buckets <= 1 {
-			if err := add(feed.Name, feed.Name+"_text", "text"); err != nil {
+			if err := addText(feed.Name, feed.Name+"_text", "text"); err != nil {
 				return nil, err
 			}
 		} else {
 			for bucket := 1; bucket <= feed.Buckets; bucket++ {
-				if err := add(feed.Name, fmt.Sprintf("%s_text_%d", feed.Name, bucket), fmt.Sprintf("text %d", bucket)); err != nil {
+				if err := addText(feed.Name, fmt.Sprintf("%s_text_%d", feed.Name, bucket), fmt.Sprintf("text %d", bucket)); err != nil {
 					return nil, err
 				}
 			}
 		}
 		if bareDerived && settings.IncludeDerived {
-			if err := add(feed.Name, feed.Name+"_derived", "derived"); err != nil {
+			if err := addText(feed.Name, feed.Name+"_derived", "derived"); err != nil {
 				return nil, err
+			}
+		}
+		switch {
+		case feed.PdfBuckets == 1:
+			if err := addPDF(feed.Name, feed.Name+"_pdf", "pdf"); err != nil {
+				return nil, err
+			}
+		case feed.PdfBuckets >= 2:
+			for bucket := 1; bucket <= feed.PdfBuckets; bucket++ {
+				if err := addPDF(feed.Name, fmt.Sprintf("%s_pdf_%d", feed.Name, bucket), fmt.Sprintf("pdf %d", bucket)); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
 	return out, nil
+}
+
+func formatLocalPDFLimit(n int64) string {
+	if n >= 1<<20 && n%(1<<20) == 0 {
+		return fmt.Sprintf("%d MiB", n>>20)
+	}
+	return fmt.Sprintf("%d bytes", n)
 }
 
 // roots checks that the sources folder and every feed folder exist, are
@@ -659,22 +722,24 @@ func (k *localFilesKind) walk(settings LocalFilesSettings, _ bool) error {
 }
 
 type localCandidate struct {
-	feed    string
-	rel     string
-	lexical string
-	role    string
-	derived bool
-	stream  string // named stream, empty when the file uses a default stream
-	order   int
-	buckets int
-	size    int64
+	feed       string
+	rel        string
+	lexical    string
+	role       string
+	derived    bool
+	stream     string // named stream for text; unused for PDFs
+	order      int
+	buckets    int
+	pdfBuckets int
+	size       int64
+	isPDF      bool
 }
 
 type localPlanned struct {
 	localCandidate
 	id       string
 	target   string
-	required bool // named by only: invalid UTF-8 fails the sync instead of being left out
+	required bool // named by only: invalid UTF-8 / mid-read PDF fail instead of being left out
 }
 
 func (k *localFilesKind) collect(settings LocalFilesSettings, mode collectMode) ([]localPlanned, []localFeedReport, []string, error) {
@@ -705,7 +770,7 @@ func (k *localFilesKind) collect(settings LocalFilesSettings, mode collectMode) 
 			role, derived, stream := matchLocalRole(file.name, feed.Roles)
 			candidates = append(candidates, localCandidate{
 				feed: feed.Name, rel: file.rel, lexical: file.lexical, role: role, derived: derived, stream: stream,
-				order: i, buckets: feed.Buckets, size: file.size,
+				order: i, buckets: feed.Buckets, pdfBuckets: feed.PdfBuckets, size: file.size, isPDF: file.isPDF,
 			})
 			byPath[file.rel] = true
 		}
@@ -717,8 +782,33 @@ func (k *localFilesKind) collect(settings LocalFilesSettings, mode collectMode) 
 				}
 			}
 		}
+		maxPDF := k.maxPDFBytes()
 		var eligible []localCandidate
 		for _, file := range candidates {
+			if file.isPDF {
+				if feed.PdfBuckets < 1 {
+					left.PdfOff++
+					continue
+				}
+				if file.derived {
+					left.PdfDerived++
+					continue
+				}
+				if len(settings.Only) > 0 && !only[file.rel] {
+					left.NotSelected++
+					continue
+				}
+				if file.size == 0 {
+					left.Empty++
+					continue
+				}
+				if file.size > maxPDF {
+					left.PdfOverSize++
+					continue
+				}
+				eligible = append(eligible, file)
+				continue
+			}
 			if file.derived && !settings.IncludeDerived {
 				left.DerivedOff++
 				continue
@@ -816,6 +906,12 @@ func (k *localFilesKind) collect(settings LocalFilesSettings, mode collectMode) 
 }
 
 func localTargetStream(file localPlanned) string {
+	if file.isPDF {
+		if file.pdfBuckets <= 1 {
+			return file.feed + "_pdf"
+		}
+		return fmt.Sprintf("%s_pdf_%d", file.feed, localBucket(file.id, file.pdfBuckets))
+	}
 	if file.stream != "" {
 		return file.feed + "_" + file.stream
 	}
@@ -922,6 +1018,7 @@ type walkedFile struct {
 	rel     string
 	lexical string
 	size    int64
+	isPDF   bool
 }
 
 func (k *localFilesKind) walkFeed(feed, lexicalRoot, resolvedRoot string, exclude []string) ([]walkedFile, bool, localLeftOut, error) {
@@ -999,6 +1096,10 @@ func (k *localFilesKind) walkFeed(feed, lexicalRoot, resolvedRoot string, exclud
 				left.NotRegular++
 				continue
 			}
+			if localPDFName(name) {
+				files = append(files, walkedFile{name: name, rel: nextRel, lexical: nextLexical, size: info.Size(), isPDF: true})
+				continue
+			}
 			if !localTextName(name) {
 				left.OtherType++
 				continue
@@ -1036,6 +1137,10 @@ func localTextName(name string) bool {
 	return false
 }
 
+func localPDFName(name string) bool {
+	return strings.ToLower(path.Ext(name)) == ".pdf"
+}
+
 func withinDir(root, candidate string) bool {
 	root = filepath.Clean(root)
 	candidate = filepath.Clean(candidate)
@@ -1060,13 +1165,16 @@ func underAny(candidate string, roots []string) bool {
 
 type publishResult struct {
 	leftOut    bool
+	leftReason string // empty, pdf_over_size, or not_utf8 when leftOut
 	offered    bool
 	truncated  bool
 }
 
 // publishFile writes one file's row and offers its document. leftOut is a
-// file whose kept text is not UTF-8: it gets no row and no document, and the
-// caller counts it. An only entry (file.required) fails the sync instead.
+// text file whose kept text is not UTF-8, or a PDF that became empty or over
+// the size limit between listing and read: it gets no row and no document,
+// and the caller counts it. An only entry (file.required) fails the sync
+// instead.
 func (k *localFilesKind) publishFile(ctx context.Context, file localPlanned, w RowWriter, docs DocumentWriter) (publishResult, error) {
 	base, err := k.resolveBase()
 	if err != nil {
@@ -1083,23 +1191,50 @@ func (k *localFilesKind) publishFile(ctx context.Context, file localPlanned, w R
 	if err := confirmLocal(file.lexical, file.feed, resolvedFeed, roots); err != nil {
 		return publishResult{}, k.readFailure(ctx, file, err)
 	}
-	body, size, sum, at, err := k.readLocalStable(file.lexical, k.maxBytes())
-	if err != nil {
-		return publishResult{}, k.readFailure(ctx, file, err)
+	var body []byte
+	var size int64
+	var sum [32]byte
+	var at time.Time
+	if file.isPDF {
+		body, size, sum, at, err = k.readLocalPDFStable(file.lexical, k.maxPDFBytes())
+		if err != nil {
+			if errors.Is(err, errLocalEmpty) || errors.Is(err, errLocalPDFOverSize) {
+				if file.required {
+					return publishResult{}, k.readFailure(ctx, file, err)
+				}
+				reason := "empty"
+				if errors.Is(err, errLocalPDFOverSize) {
+					reason = "pdf_over_size"
+				}
+				return publishResult{leftOut: true, leftReason: reason}, nil
+			}
+			return publishResult{}, k.readFailure(ctx, file, err)
+		}
+	} else {
+		body, size, sum, at, err = k.readLocalStable(file.lexical, k.maxBytes())
+		if err != nil {
+			return publishResult{}, k.readFailure(ctx, file, err)
+		}
 	}
 	if err := confirmLocal(file.lexical, file.feed, resolvedFeed, roots); err != nil {
 		return publishResult{}, k.readFailure(ctx, file, err)
 	}
-	if !utf8.Valid(body) {
-		if file.required {
-			return publishResult{}, k.readFailure(ctx, file, errLocalUTF8)
-		}
-		return publishResult{leftOut: true}, nil
-	}
 	title := path.Base(file.rel)
 	version := localFileVersion(sum, at, file.role, title)
-	text := localFileText(file.feed, file.rel, file.role, at, body)
-	truncated := int64(len(text)) > k.maxBytes()
+	var text []byte
+	truncated := false
+	if file.isPDF {
+		text = body
+	} else {
+		if !utf8.Valid(body) {
+			if file.required {
+				return publishResult{}, k.readFailure(ctx, file, errLocalUTF8)
+			}
+			return publishResult{leftOut: true, leftReason: "not_utf8"}, nil
+		}
+		text = localFileText(file.feed, file.rel, file.role, at, body)
+		truncated = int64(len(text)) > k.maxBytes()
+	}
 	if err := w.Write(map[string]any{
 		"id": file.id, "feed": file.feed, "role": file.role, "relative_path": file.rel,
 		"bytes": size, "modified_at": localInstant(at),
@@ -1134,6 +1269,10 @@ func localReadReason(err error) string {
 		return "outside the feed folder"
 	case errors.Is(err, errLocalUTF8):
 		return "not UTF-8"
+	case errors.Is(err, errLocalEmpty):
+		return "empty"
+	case errors.Is(err, errLocalPDFOverSize):
+		return "over the PDF size limit"
 	default:
 		return "unreadable"
 	}
@@ -1155,6 +1294,95 @@ func confirmLocal(lexical, feed, feedResolved string, exclude []string) error {
 		return errLocalOutside
 	}
 	return nil
+}
+
+// readLocalPDFStable reads a PDF until its size and modification time agree.
+// It refuses a zero-byte file and one over maxBytes. At most maxBytes+1 bytes
+// are ever read from the handle, so a file that grows mid-read cannot fill
+// memory. The returned body is the file whole.
+func (k *localFilesKind) readLocalPDFStable(path string, maxBytes int64) (body []byte, size int64, sum [32]byte, at time.Time, err error) {
+	var last error
+	for attempt := 0; attempt < localFilesReadAttempts; attempt++ {
+		before, err := os.Stat(path)
+		if err != nil {
+			return nil, 0, [32]byte{}, time.Time{}, err
+		}
+		body, size, sum, err = k.readLocalPDFCapped(path, maxBytes)
+		if err != nil {
+			return nil, 0, [32]byte{}, time.Time{}, err
+		}
+		after, err := os.Stat(path)
+		if err != nil {
+			return nil, 0, [32]byte{}, time.Time{}, err
+		}
+		at = after.ModTime().UTC().Truncate(time.Microsecond)
+		if before.Size() == after.Size() && size == after.Size() && before.ModTime().UTC().Truncate(time.Microsecond).Equal(at) {
+			return body, size, sum, at, nil
+		}
+		last = errLocalChanged
+	}
+	if last == nil {
+		last = errLocalChanged
+	}
+	return nil, 0, [32]byte{}, time.Time{}, last
+}
+
+// readLocalPDFCapped opens path, checks its size, and reads at most
+// maxBytes+1 bytes. A zero-byte or over-limit file is refused without holding
+// more than that bound.
+func (k *localFilesKind) readLocalPDFCapped(path string, maxBytes int64) (kept []byte, size int64, sum [32]byte, err error) {
+	f, err := k.open(path)
+	if err != nil {
+		return nil, 0, [32]byte{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, 0, [32]byte{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, 0, [32]byte{}, errLocalOutside
+	}
+	if info.Size() == 0 {
+		return nil, 0, [32]byte{}, errLocalEmpty
+	}
+	if info.Size() > maxBytes {
+		return nil, 0, [32]byte{}, errLocalPDFOverSize
+	}
+	h := sha256.New()
+	limit := maxBytes + 1
+	buf := make([]byte, 32<<10)
+	for {
+		room := limit - int64(len(kept))
+		if room <= 0 {
+			return nil, 0, [32]byte{}, errLocalPDFOverSize
+		}
+		if int64(len(buf)) > room {
+			buf = buf[:room]
+		}
+		n, rerr := f.Read(buf)
+		if n > 0 {
+			kept = append(kept, buf[:n]...)
+			if int64(len(kept)) > maxBytes {
+				return nil, 0, [32]byte{}, errLocalPDFOverSize
+			}
+			if _, werr := h.Write(buf[:n]); werr != nil {
+				return nil, 0, [32]byte{}, werr
+			}
+			size += int64(n)
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return nil, 0, [32]byte{}, rerr
+		}
+	}
+	if size == 0 {
+		return nil, 0, [32]byte{}, errLocalEmpty
+	}
+	copy(sum[:], h.Sum(nil))
+	return kept, size, sum, nil
 }
 
 // readLocalStable reads path until its size and modification time agree
