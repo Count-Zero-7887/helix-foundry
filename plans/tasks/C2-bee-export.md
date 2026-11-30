@@ -302,7 +302,7 @@ A first run, a repeat, and budgets:
 8. An edit behind an unchanged list entry: one conversation's `get` answer has new text and a new `updated_at`, and its list entry is the same as before. Its file is rewritten at the same path. The other two are untouched.
 9. A fetch budget smaller than the history: seven eligible conversations and a fetch limit of three. Three runs. The first two end partial, exit 0, and take nothing back. The third completes the pass. Each conversation was fetched once in the pass, and all seven files are right.
 10. A page budget smaller than the history: three pages of conversations and a page limit of one. The listing is carried on from the saved cursor over three runs, each page is asked for once, and the pass completes with every file right. Then a saved cursor that `bee` refuses: the pass is dropped, the run fails, nothing is taken back, and the next run starts a new pass that completes.
-11. A setting changed in the middle of a pass, in two runs with a fetch limit of one and two conversations, A and B. The first run checks A with `summaries` off and ends partial. `summaries` is turned on. The first pass that then reports complete has written A's summary and B's. And a reversal: a later `since` leaves B out, a run ends partial before the pass completes, `since` is put back, and when a pass completes B's file is there and was never removed.
+11. A setting changed in the middle of a pass, with a fetch limit of one and two conversations, A and B. Three runs in all. The first checks A with `summaries` off and ends partial. `summaries` is turned on, which starts a new pass. The second run checks A and ends partial; the third checks B and completes that pass. After the third run, A's summary and B's are both written. And a reversal: a later `since` leaves B out; with a page limit that keeps that pass partial, a run ends before the pass completes; `since` is put back; and when a pass completes, B's file is there and was never removed.
 
 What `bee` returns:
 
@@ -436,3 +436,5 @@ Third revision, 2026-11-30, from the re-check's own detail:
 - The reviewer's checks say how the summaries case and a withdrawal are to be observed.
 
 Three things in the second revision were not asked for by either review, and are open questions above: two complete passes before a conversation is called gone, the `withdraw` command, and using `spoken_at` alone where the re-check had accepted a fallback to `start`.
+
+Fourth revision, 2026-11-30, after the brief was approved: test 11 now says three runs, and holds the reversal partial with a page limit, as the approval's one note asked.
