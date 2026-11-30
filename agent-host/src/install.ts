@@ -20,6 +20,7 @@ export type Service = {
   npx: string;
   claude?: string;
   codex?: string;
+  grok?: string;
   path: string;
   home: string;
   /** CODEX_HOME, when the person set one: where Codex's login and sessions are. */
@@ -35,6 +36,7 @@ export function command(s: Service): string[] {
     "run",
     ...(s.claude ? ["--claude", s.claude] : []),
     ...(s.codex ? ["--codex", s.codex] : []),
+    ...(s.grok ? ["--grok", s.grok] : []),
   ];
 }
 
@@ -181,13 +183,14 @@ export async function install(
 
 /** This person's service: npx beside the node running the helper. */
 export function service(
-  clis: { claude?: string; codex?: string },
+  clis: { claude?: string; codex?: string; grok?: string },
   env: NodeJS.ProcessEnv = process.env,
 ): Service {
   return {
     npx: join(dirname(process.execPath), "npx"),
     ...(clis.claude && { claude: clis.claude }),
     ...(clis.codex && { codex: clis.codex }),
+    ...(clis.grok && { grok: clis.grok }),
     path: env.PATH ?? "/usr/bin:/bin",
     home: env.HOME || homedir(),
     ...(clis.codex && env.CODEX_HOME && { codexHome: env.CODEX_HOME }),

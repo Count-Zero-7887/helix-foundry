@@ -2203,12 +2203,20 @@ export const RUNTIMES: Record<
     cli: "Codex",
     login: "run codex login",
   },
+  grok: {
+    title: "My Grok account",
+    on: "your Grok account",
+    cli: "Grok",
+    login: "run grok login --device-auth",
+  },
 };
 
 const runtimeOf = (x: unknown): AgentRuntime | undefined =>
-  x === "api" || x === "claude_code" || x === "codex" ? x : undefined;
+  x === "api" || x === "claude_code" || x === "codex" || x === "grok"
+    ? x
+    : undefined;
 const helperRuntimeOf = (x: unknown): AgentHelperRuntime | undefined =>
-  x === "claude_code" || x === "codex" ? x : undefined;
+  x === "claude_code" || x === "codex" || x === "grok" ? x : undefined;
 
 /**
  * The helper's package, as the backend's agent.PairCommand pins it: the
@@ -2285,6 +2293,8 @@ export const planName = (plan: string) => {
 
 /** How to update Codex, as the settings and the dock say it. */
 export const CODEX_UPDATE = "npm i -g @openai/codex@latest";
+/** How to update the Grok CLI, as the settings say it. */
+export const GROK_UPDATE = "grok update";
 
 /**
  * A helper's account in words, and whether its turns would bill the
@@ -2333,7 +2343,7 @@ export function accountText(
       };
     case "outdated":
       return {
-        text: `${named} is older than ${min || "Foundry runs"}${min ? ", the oldest Foundry runs" : ""}: on that computer, update it (${CODEX_UPDATE})`,
+        text: `${named} is older than ${min || "Foundry runs"}${min ? ", the oldest Foundry runs" : ""}: on that computer, update it (${runtime === "grok" ? GROK_UPDATE : CODEX_UPDATE})`,
         ok: false,
       };
     case "unchecked":
@@ -2391,11 +2401,12 @@ export function threadRuntime(
   const hosts = setting.hosts || [];
   // A helper running whose Codex is too old (updating it is what's
   // wanted), or didn't start and said no version (Foundry runs neither).
+  const versioned = runtime === "codex" || runtime === "grok";
   const blocked = (h: FoundryAgentHost) => {
     const a = helperAccount(h, runtime);
     return a.kind === "outdated"
       ? "outdated"
-      : runtime === "codex" && a.kind === "unknown" && !a.version
+      : versioned && a.kind === "unknown" && !a.version
         ? "unstarted"
         : undefined;
   };
@@ -2407,7 +2418,10 @@ export function threadRuntime(
       helper: {
         host: stuck.name || "your computer",
         version: helperAccount(stuck, runtime).version,
-        min: setting.codexMinVersion || "",
+        min:
+          runtime === "grok"
+            ? setting.grokMinVersion || ""
+            : setting.codexMinVersion || "",
       },
     };
   return {

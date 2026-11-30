@@ -11,6 +11,7 @@ import type { AccountInfo } from "@anthropic-ai/claude-agent-sdk";
 import { claudeAccount, signedIn } from "./account.ts";
 import { cliEnv, type Query } from "./claude.ts";
 import { MIN_CODEX, atLeast, checkCodex, checkLocked } from "./codex.ts";
+import { MIN_GROK, grokAccount } from "./grok.ts";
 import { configPath, loadPaired } from "./config.ts";
 import { findCli } from "./find.ts";
 import { Foundry, type Account } from "./foundry.ts";
@@ -28,6 +29,7 @@ export async function doctor(
   opts: {
     claude?: string;
     codex?: string;
+    grok?: string;
     env?: NodeJS.ProcessEnv;
     query?: Query;
   } = {},
@@ -42,6 +44,7 @@ export async function doctor(
   });
   const claude = await findCli("claude", opts.claude, env);
   const codex = await findCli("codex", opts.codex, env);
+  const grok = await findCli("grok", opts.grok, env);
   // A CLI is checked once found, or once named: one named but not found is a problem.
   const clis = [
     ...(claude || opts.claude
@@ -50,12 +53,15 @@ export async function doctor(
     ...(codex || opts.codex
       ? [{ found: !!codex, ...(await codexChecks(codex, env)) }]
       : []),
+    ...(grok || opts.grok
+      ? [{ found: !!grok, ...(await grokChecks(grok, env)) }]
+      : []),
   ];
   if (clis.length === 0)
     checks.push({
       ok: false,
-      what: "Claude Code or Codex installed",
-      fix: "Install Claude Code (https://claude.com/claude-code) or Codex (npm i -g @openai/codex), or name one with --claude <path> or --codex <path>.",
+      what: "Claude Code, Codex or Grok installed",
+      fix: "Install Claude Code (https://claude.com/claude-code), Codex (npm i -g @openai/codex) or Grok, or name one with --claude <path>, --codex <path> or --grok <path>.",
     });
 
   const path = configPath(env);
@@ -241,5 +247,57 @@ async function codexChecks(
             fix: "Run codex login, and sign in with ChatGPT.",
           },
   );
+  return { checks, account };
+}
+
+/** Grok's checks, and its account as Foundry is told it. */
+async function grokChecks(
+  grok: string | undefined,
+  env: NodeJS.ProcessEnv,
+): Promise<{ checks: Check[]; account: Account }> {
+  if (!grok)
+    return {
+      account: { runtime: "grok", state: "unknown" },
+      checks: [
+        {
+          ok: false,
+          what: "Grok installed",
+          fix: "Install the Grok CLI, or name it with --grok <path>.",
+        },
+      ],
+    };
+  const account = await grokAccount(grok, env);
+  if (!account.version)
+    return {
+      account,
+      checks: [
+        {
+          ok: false,
+          what: `Grok at ${grok}`,
+          fix: "It didn't run: run grok --version there to see why.",
+        },
+      ],
+    };
+  const checks: Check[] = [
+    atLeast(account.version, MIN_GROK)
+      ? { ok: true, what: `Grok ${account.version} (${grok})` }
+      : {
+          ok: false,
+          what: `Grok ${account.version} is older than ${MIN_GROK}, the oldest Foundry runs (${grok})`,
+          fix: "Update it: grok update.",
+        },
+    account.state === "signed_in"
+      ? {
+          ok: true,
+          what: account.subscription
+            ? `Signed in to Grok on ${account.subscription}`
+            : "Signed in to Grok with an API key",
+        }
+      : {
+          ok: false,
+          what: "Signed in to Grok",
+          fix: "Run grok login --device-auth, or sign in from Foundry's Settings › AI models.",
+        },
+  ];
   return { checks, account };
 }

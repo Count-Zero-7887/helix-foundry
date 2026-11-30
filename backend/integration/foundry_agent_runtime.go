@@ -55,7 +55,7 @@ type GetAssistantRuntimeOutput struct {
 	ContentTrust string `json:"content_trust"`
 	// Runtime is where the workspace's new Assistant threads run: api
 	// (Foundry's own worker, on the workspace's model, read with
-	// helix_foundry_get_ai_settings), claude_code or codex (a helper, on the
+	// helix_foundry_get_ai_settings), claude_code, codex or grok (a helper, on the
 	// owner's subscription). A thread keeps the runtime it started with.
 	Runtime string `json:"runtime"`
 	// Online is the helper runtimes a helper online runs now: a thread of
@@ -201,7 +201,7 @@ func (s *Service) validateAssistantOperation(ctx context.Context, identity *Iden
 	case "set_assistant_runtime":
 		var payload SetAssistantRuntimePayload
 		if decodeStrict(raw, &payload) != nil || !model.FoundryAgentRuntime(payload.Runtime).Valid() {
-			return nil, true, invalid("set_assistant_runtime takes payload {runtime}: api, claude_code or codex")
+			return nil, true, invalid("set_assistant_runtime takes payload {runtime}: api, claude_code, codex or grok")
 		}
 		req := &foundryv1.UpdateFoundryAgentRuntimeRequest{WorkspaceId: workspaceID, Runtime: payload.Runtime}
 		if err := s.AuthorizeFoundry(ctx, identity, req, foundryUserOnly, "UpdateFoundryAgentRuntime"); err != nil {

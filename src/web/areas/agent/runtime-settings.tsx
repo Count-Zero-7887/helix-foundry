@@ -24,6 +24,7 @@ import { useWorkspace } from "../../ui";
 import { ChoiceCard } from "../workspace/choice-card";
 import {
   CODEX_UPDATE,
+  GROK_UPDATE,
   HELPER_COMMANDS,
   RUNTIMES,
   accountText,
@@ -37,6 +38,7 @@ import {
   pairAgentHelper,
   revokeAgentHelper,
   setAgentRuntime,
+  startGrokLogin,
 } from "./queries";
 
 // Settings › AI models on a local install, for its owner: where the
@@ -61,6 +63,7 @@ const ICONS: Record<AgentRuntime, ReactNode> = {
   // OpenAI's mark is drawn in currentColor, which an <img> takes as black:
   // as a mask it takes the card's color, in either theme.
   codex: <span className="ag-mark-openai" />,
+  grok: <span className="ag-mark-grok">Grok</span>,
 };
 const DESCRIPTIONS: Record<AgentRuntime, string> = {
   api: "The provider above. Its turns count toward the workspace’s Founder budget.",
@@ -68,6 +71,7 @@ const DESCRIPTIONS: Record<AgentRuntime, string> = {
     "Runs Claude Code on your computer, through Foundry’s helper, signed in to your own Claude account. Its turns count against your Claude plan’s usage limits, or bill your API account if Claude Code signs in with a key, not the workspace’s Founder budget. Check that your plan’s terms allow it.",
   codex:
     "Runs Codex on your computer, through Foundry’s helper, signed in to your own ChatGPT account. It runs with your own Codex setup, its shell off. Its turns count against your ChatGPT plan’s Codex limits, not the workspace’s Founder budget, and only ever come from this computer.",
+  grok: "Runs Grok on your computer, through Foundry’s helper, signed in to your own Grok account. Its turns count against that account, not the workspace’s Founder budget. Signed out, run grok login --device-auth on that computer, or sign in here.",
 };
 
 /** What Codex runs with, as the owner confirms it and the settings say it after. */
@@ -186,7 +190,7 @@ export function AssistantRuntimePanel() {
         >
           <legend className="hf-sr-only">Where Founder runs</legend>
           <div className="choice-options provider-options">
-            {(["api", "claude_code", "codex"] as const).map((r) => (
+            {(["api", "claude_code", "codex", "grok"] as const).map((r) => (
               <ChoiceCard
                 key={r}
                 name="assistant-runtime"
@@ -202,6 +206,7 @@ export function AssistantRuntimePanel() {
         {runtime === "codex" && (
           <CodexTerms confirmedAt={data.codexConfirmedAt || undefined} />
         )}
+        {(runtime === "grok" || data.grokLogin) && <GrokAccount data={data} />}
         {confirming && (
           <ConfirmDialog
             title="Run Founder on your Codex?"
@@ -256,7 +261,10 @@ function CodexTerms({ confirmedAt }: { confirmedAt?: string }) {
 
 /** Whether the chosen runtime's helper isn't running: read it often. */
 const waiting = (d?: FoundryAgentRuntime) =>
-  !!d?.runtime && d.runtime !== "api" && !(d.online || []).includes(d.runtime);
+  (!!d?.runtime &&
+    d.runtime !== "api" &&
+    !(d.online || []).includes(d.runtime)) ||
+  (!!d?.grokLogin && d.grokLogin.status !== "expired");
 
 function Helpers({
   runtime,
@@ -325,7 +333,7 @@ function Helpers({
       {hosts.length > 0 ? (
         <ul className="wk-members" aria-label="Helpers">
           {hosts.map((h) => (
-            <HelperRow key={h.id} host={h} min={data.codexMinVersion} />
+            <HelperRow key={h.id} host={h} data={data} />
           ))}
         </ul>
       ) : (
@@ -444,25 +452,123 @@ function StartHelper({ runtime }: { runtime: AgentHelperRuntime }) {
 /** What to do when the chosen runtime's helper runs a Codex too old to run turns on, or one that didn't start. */
 function UpdateCodex({ where }: { where: ThreadRuntime }) {
   const o = where.helper;
+  const cli = RUNTIMES[where.runtime].cli || "The CLI";
+  const check = where.runtime === "grok" ? "grok --version" : "codex --version";
+  const update = where.runtime === "grok" ? GROK_UPDATE : CODEX_UPDATE;
   return where.state === "unstarted" ? (
     <div className="ag-pairing" role="status">
       <p className="ag-pairing-step">
-        The Codex on {o?.host ?? "your computer"} didn’t start, so new threads
+        The {cli} on {o?.host ?? "your computer"} didn’t start, so new threads
         can’t be sent. To see why, run this there; the helper tries it again
         every 30 seconds:
       </p>
-      <Command text="codex --version" label="check command" />
+      <Command text={check} label="check command" />
     </div>
   ) : (
     <div className="ag-pairing" role="status">
       <p className="ag-pairing-step">
-        The Codex on {o?.host ?? "your computer"}
+        The {cli} on {o?.host ?? "your computer"}
         {o?.version ? ` is ${o.version},` : ""} older than{" "}
         {o?.min || "Foundry runs"}
         {o?.min ? ", the oldest Foundry runs" : ""}, so new threads can’t be
         sent. Update it there, and the helper runs it within a minute:
       </p>
-      <Command text={CODEX_UPDATE} label="update command" />
+      <Command text={update} label="update command" />
+    </div>
+  );
+}
+
+/** Sign in to Grok from this page, and pick the model new threads use. */
+function GrokAccount({ data }: { data: FoundryAgentRuntime }) {
+  const { id: ws, notify } = useWorkspace(),
+    qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const host = (data.hosts || []).find(
+    (h) =>
+      h.online &&
+      ((h.runtimes || []).includes("grok") ||
+        (h.accounts || []).some((a) => a.runtime === "grok")),
+  );
+  const account = host?.accounts?.find((a) => a.runtime === "grok");
+  const signedOut = !account || account.state !== "signed_in";
+  const models = account?.models ?? [];
+  const login = data.grokLogin;
+  const showCode =
+    login?.status === "code" && !!login.verificationUrl && !!login.userCode;
+  const signIn = async () => {
+    if (!host || busy) return;
+    setBusy(true);
+    try {
+      await startGrokLogin(ws, host.id);
+      await qc.invalidateQueries({
+        queryKey: agentQueries.runtime(ws).queryKey,
+      });
+    } catch (e) {
+      notify(sentence((e as Error).message), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const pick = async (grokModel: string) => {
+    setBusy(true);
+    try {
+      qc.setQueryData(
+        agentQueries.runtime(ws).queryKey,
+        await setAgentRuntime(ws, "grok", false, grokModel),
+      );
+    } catch (e) {
+      notify(sentence((e as Error).message), true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="ag-pairing" role="status">
+      {signedOut && (
+        <p className="ag-pairing-step">
+          Grok isn’t signed in on that computer. Run grok login --device-auth
+          there, or sign in here when a helper running Grok is online.
+        </p>
+      )}
+      {host && signedOut && login?.status !== "pending" && !showCode && (
+        <Button size="sm" onClick={() => void signIn()} disabled={busy}>
+          Sign in with Grok
+        </Button>
+      )}
+      {login?.status === "pending" && (
+        <p className="ag-pairing-step">Waiting for Grok to show a code…</p>
+      )}
+      {login?.status === "code" && login.verificationUrl && login.userCode && (
+        <p className="ag-pairing-step">
+          Open{" "}
+          <a href={login.verificationUrl} target="_blank" rel="noreferrer">
+            {login.verificationUrl}
+          </a>{" "}
+          and enter <strong>{login.userCode}</strong>.
+        </p>
+      )}
+      {login?.status === "failed" && (
+        <p className="ag-pairing-step">
+          Grok didn’t sign in{login.detail ? `: ${login.detail}` : ""}.
+        </p>
+      )}
+      {account?.state === "signed_in" && (
+        <label className="ag-pairing-step">
+          Model for new Grok threads{" "}
+          <select
+            value={data.grokModel || ""}
+            disabled={busy}
+            onChange={(e) => void pick(e.target.value)}
+          >
+            <option value="">CLI default</option>
+            {models.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
     </div>
   );
 }
@@ -495,7 +601,13 @@ export function Command({ text, label }: { text: string; label: string }) {
  * A paired helper: whether it runs, what its CLI is signed in to, when it
  * was last seen, and Revoke.
  */
-function HelperRow({ host, min }: { host: FoundryAgentHost; min?: string }) {
+function HelperRow({
+  host,
+  data,
+}: {
+  host: FoundryAgentHost;
+  data: FoundryAgentRuntime;
+}) {
   const { id: ws, notify } = useWorkspace(),
     qc = useQueryClient(),
     now = useNow();
@@ -512,7 +624,11 @@ function HelperRow({ host, min }: { host: FoundryAgentHost; min?: string }) {
     ]),
   ];
   const accounts = runtimes.map((r) =>
-    accountText(helperAccount(host, r), r, min),
+    accountText(
+      helperAccount(host, r),
+      r,
+      r === "grok" ? data.grokMinVersion : data.codexMinVersion,
+    ),
   );
   const seen = host.lastSeenAt ? formatRelative(host.lastSeenAt, now) : "";
   return (

@@ -3029,10 +3029,10 @@ export type AgentPageContext = {
 /**
  * Who runs a thread's turns: Foundry's own worker on the workspace's model
  * (api), or a helper on a local install's owner's computer driving the
- * Claude Code or Codex CLI they signed in to, on their subscription, at no
+ * Claude Code, Codex or Grok CLI they signed in to, on their account, at no
  * cost to the workspace. A thread keeps the runtime it started with.
  */
-export type AgentRuntime = "api" | "claude_code" | "codex";
+export type AgentRuntime = "api" | "claude_code" | "codex" | "grok";
 
 /**
  * v1FoundryAgentSurface: where a turn's person reads it: Foundry's site
@@ -3359,8 +3359,8 @@ export type AgentSpecDisplay = {
 export type AgentOperation = keyof AgentActionDisplays;
 
 // Where a local install's Assistant runs, and its helpers: GET and PATCH
-// .../agent/runtime, POST .../agent/host-pairings and
-// .../agent/hosts/{id}:revoke. The owner's only (PERMISSION_DENIED
+// .../agent/runtime, POST .../agent/host-pairings, POST .../agent/grok-login
+// and .../agent/hosts/{id}:revoke. The owner's only (PERMISSION_DENIED
 // otherwise); hosted Helix answers FAILED_PRECONDITION, reason
 // FOUNDRY_AGENT_HOSTS_LOCAL_ONLY.
 
@@ -3382,9 +3382,11 @@ export type FoundryAgentHostAccount = {
   subscription?: string;
   // The CLI's version as it says it (Codex's).
   version?: string;
-  // A Codex older than FoundryAgentRuntime.codexMinVersion (or of no version
-  // the helper could read): it runs no turn until updated.
+  // A Codex or Grok older than its floor (or of no version the helper could
+  // read): it runs no turn until updated.
   outdated?: boolean;
+  // Model ids a Grok CLI listed.
+  models?: string[];
 };
 
 /** v1FoundryAgentHost: a helper paired with the install (install-wide, not per workspace). */
@@ -3423,6 +3425,24 @@ export type FoundryAgentRuntime = {
   codexConfirmedAt?: string | null;
   // The oldest Codex a helper runs it on (x.y.z).
   codexMinVersion?: string;
+  // The Grok model new grok threads run on; empty is the CLI's default.
+  grokModel?: string;
+  // The oldest Grok CLI a helper runs it on (x.y.z).
+  grokMinVersion?: string;
+  // A device sign-in that hasn't expired, when one is open.
+  grokLogin?: FoundryAgentGrokLogin;
+};
+
+/** A Grok device sign-in the owner finishes in a browser. */
+export type FoundryAgentGrokLogin = {
+  id?: string;
+  hostId?: string;
+  // pending, code, signed_in, failed or expired.
+  status?: string;
+  verificationUrl?: string;
+  userCode?: string;
+  expiresAt?: string | null;
+  detail?: string;
 };
 /** GET and PATCH .../agent/runtime */
 export type FoundryAgentRuntimeResponse = { runtime?: FoundryAgentRuntime };
@@ -3434,6 +3454,13 @@ export type FoundryAgentRuntimeResponse = { runtime?: FoundryAgentRuntime };
 export type UpdateFoundryAgentRuntimeRequest = {
   runtime: AgentRuntime;
   confirmCodex?: boolean;
+  // Set with setGrokModel: empty is the CLI's default.
+  grokModel?: string;
+  setGrokModel?: boolean;
+};
+/** POST .../agent/grok-login */
+export type FoundryAgentGrokLoginResponse = {
+  login?: FoundryAgentGrokLogin;
 };
 /** POST .../agent/host-pairings: a one-time code, ten minutes, shown once. */
 export type FoundryAgentHostPairingResponse = {

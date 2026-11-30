@@ -675,6 +675,45 @@
         ]
       }
     },
+    "/v1/workspaces/{workspaceId}/foundry/agent/grok-login": {
+      "post": {
+        "summary": "StartFoundryAgentGrokLogin asks the named helper, when it next calls, to\nrun `grok login --device-auth` and report the link and code here.",
+        "operationId": "FoundryService_StartFoundryAgentGrokLogin",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/v1FoundryAgentGrokLoginResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/rpcStatus"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "workspaceId",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/FoundryServiceStartFoundryAgentGrokLoginBody"
+            }
+          }
+        ],
+        "tags": [
+          "FoundryService"
+        ]
+      }
+    },
     "/v1/workspaces/{workspaceId}/foundry/agent/host-pairings": {
       "post": {
         "operationId": "FoundryService_CreateFoundryAgentHostPairing",
@@ -759,7 +798,7 @@
     },
     "/v1/workspaces/{workspaceId}/foundry/agent/runtime": {
       "get": {
-        "summary": "Where a local install's Assistant runs its new threads' turns: Foundry's\nown worker on the workspace's model provider (api), or a helper on the\nowner's machine driving the Claude Code or Codex CLI they signed in to\n(claude_code, codex), and the helpers paired with the install. A local\ninstall's owner's only: hosted Helix serves none of these\n(FAILED_PRECONDITION, reason FOUNDRY_AGENT_HOSTS_LOCAL_ONLY).",
+        "summary": "Where a local install's Assistant runs its new threads' turns: Foundry's\nown worker on the workspace's model provider (api), or a helper on the\nowner's machine driving the Claude Code, Codex or Grok CLI they signed\nin to (claude_code, codex, grok), and the helpers paired with the\ninstall. A local\ninstall's owner's only: hosted Helix serves none of these\n(FAILED_PRECONDITION, reason FOUNDRY_AGENT_HOSTS_LOCAL_ONLY).",
         "operationId": "FoundryService_GetFoundryAgentRuntime",
         "responses": {
           "200": {
@@ -7680,6 +7719,14 @@
         }
       }
     },
+    "FoundryServiceStartFoundryAgentGrokLoginBody": {
+      "type": "object",
+      "properties": {
+        "hostId": {
+          "type": "string"
+        }
+      }
+    },
     "FoundryServiceStartFoundryRelayLinkBody": {
       "type": "object"
     },
@@ -7780,9 +7827,15 @@
         "confirmCodex": {
           "type": "boolean",
           "description": "The owner confirms what codex runs with (Settings › AI models shows it):\nkept, so it is asked once."
+        },
+        "grokModel": {
+          "type": "string"
+        },
+        "setGrokModel": {
+          "type": "boolean"
         }
       },
-      "description": "UpdateFoundryAgentRuntimeRequest sets the runtime the workspace's new\nthreads take (a thread keeps its own): api, claude_code or codex. codex\nruns with the owner's own Codex setup, so it needs their confirmation,\nonce (confirm_codex, kept as FoundryAgentRuntime.codex_confirmed_at):\nwithout it, codex is FAILED_PRECONDITION (reason\nFOUNDRY_AGENT_CODEX_UNCONFIRMED). A helper need not be online to choose\none; sending in its thread then is FAILED_PRECONDITION (reason\nFOUNDRY_AGENT_HOST_OFFLINE) until it is."
+      "description": "UpdateFoundryAgentRuntimeRequest sets the runtime the workspace's new\nthreads take (a thread keeps its own): api, claude_code, codex or grok.\ncodex runs with the owner's own Codex setup, so it needs their\nconfirmation, once (confirm_codex, kept as\nFoundryAgentRuntime.codex_confirmed_at): without it, codex is\nFAILED_PRECONDITION (reason FOUNDRY_AGENT_CODEX_UNCONFIRMED). A helper\nneed not be online to choose one; sending in its thread then is\nFAILED_PRECONDITION (reason FOUNDRY_AGENT_HOST_OFFLINE) until it is.\nset_grok_model stores grok_model (empty is the CLI's default); without it\nthe model already stored is kept."
     },
     "FoundryServiceUpdateFoundryAutomationBody": {
       "type": "object",
@@ -9526,6 +9579,43 @@
       },
       "description": "FoundryAgentEvent is one event a turn shows, as JSON: started, text,\ntext_delta, tool_call, tool_result, action_card, action_result,\nquestions, answers, automation_report and finished."
     },
+    "v1FoundryAgentGrokLogin": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "hostId": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "description": "pending (the helper hasn't printed a code), code (show the link and\ncode), signed_in, failed or expired."
+        },
+        "verificationUrl": {
+          "type": "string"
+        },
+        "userCode": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "detail": {
+          "type": "string"
+        }
+      },
+      "description": "FoundryAgentGrokLogin is a device-code sign-in the helper started for the\nowner's Grok CLI. The code is shown to the owner and not logged."
+    },
+    "v1FoundryAgentGrokLoginResponse": {
+      "type": "object",
+      "properties": {
+        "login": {
+          "$ref": "#/definitions/v1FoundryAgentGrokLogin"
+        }
+      }
+    },
     "v1FoundryAgentHost": {
       "type": "object",
       "properties": {
@@ -9541,7 +9631,7 @@
           "items": {
             "type": "string"
           },
-          "description": "What it runs, as of its last call: claude_code, codex. A Codex older\nthan FoundryAgentRuntime.codex_min_version isn't run (its account says\noutdated)."
+          "description": "What it runs, as of its last call: claude_code, codex, grok. A Codex\nolder than FoundryAgentRuntime.codex_min_version, or a Grok CLI older\nthan FoundryAgentRuntime.grok_min_version, isn't run (its account says\noutdated)."
         },
         "version": {
           "type": "string",
@@ -9577,14 +9667,14 @@
           "description": "What its runtimes' CLIs are signed in to, as of its last call; empty\nuntil its first call after pairing."
         }
       },
-      "description": "FoundryAgentHost is a helper on the owner's machine, paired with the\ninstall: a process outside Docker that drives the Claude Code or Codex CLI\nthe owner signed in to, and calls back only to the install's loopback."
+      "description": "FoundryAgentHost is a helper on the owner's machine, paired with the\ninstall: a process outside Docker that drives the Claude Code, Codex or\nGrok CLI the owner signed in to, and calls back only to the install's\nloopback."
     },
     "v1FoundryAgentHostAccount": {
       "type": "object",
       "properties": {
         "runtime": {
           "type": "string",
-          "description": "claude_code or codex: one the helper offers."
+          "description": "claude_code, codex or grok: one the helper offers."
         },
         "state": {
           "type": "string",
@@ -9600,7 +9690,14 @@
         },
         "outdated": {
           "type": "boolean",
-          "description": "A Codex older than Foundry runs (FoundryAgentRuntime.codex_min_version),\nor of no version the helper could read: no turn runs on it until it is\nupdated."
+          "description": "A Codex or Grok CLI older than Foundry runs, or of no version the helper\ncould read: no turn runs on it until it is updated."
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Model ids `grok models` listed, for a grok account."
         }
       },
       "description": "FoundryAgentHostAccount is what one of a helper's CLIs is signed in to, as\nthe helper last found it."
@@ -9659,7 +9756,7 @@
       "properties": {
         "runtime": {
           "type": "string",
-          "description": "api (Foundry's own worker, on the workspace's model provider),\nclaude_code or codex (a helper, on its owner's subscription)."
+          "description": "api (Foundry's own worker, on the workspace's model provider),\nclaude_code, codex or grok (a helper, on its owner's subscription)."
         },
         "hosts": {
           "type": "array",
@@ -9684,6 +9781,18 @@
         "codexMinVersion": {
           "type": "string",
           "description": "The oldest Codex a helper runs it on (x.y.z): one older is outdated."
+        },
+        "grokModel": {
+          "type": "string",
+          "description": "The Grok model new grok threads run on; empty is the CLI's default."
+        },
+        "grokMinVersion": {
+          "type": "string",
+          "description": "The oldest Grok CLI a helper runs it on (x.y.z): one older is outdated."
+        },
+        "grokLogin": {
+          "$ref": "#/definitions/v1FoundryAgentGrokLogin",
+          "description": "A device sign-in in progress for this workspace, while it hasn't expired."
         }
       },
       "description": "FoundryAgentRuntime is where a local install's Assistant runs a\nworkspace's new threads, and the helpers that can run them."
@@ -9717,7 +9826,7 @@
         },
         "runtime": {
           "type": "string",
-          "description": "api (Foundry's own worker), claude_code or codex."
+          "description": "api (Foundry's own worker), claude_code, codex or grok."
         },
         "createdAt": {
           "type": "string",

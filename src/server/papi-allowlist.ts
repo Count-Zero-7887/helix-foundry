@@ -518,8 +518,9 @@ export const papiRoutes = [
     path: "/v1/workspaces/{workspaceId}/foundry/agent/actions/{id}:dismiss",
   },
   // Where a local install's Assistant runs (its worker, or a helper on the
-  // owner's Claude Code or Codex subscription), pairing a helper with a
-  // one-time code, and revoking one. Hosted Helix refuses them.
+  // owner's Claude Code, Codex or Grok subscription), pairing a helper with a
+  // one-time code, starting a Grok device sign-in, and revoking one. Hosted
+  // Helix refuses them.
   {
     area: "agent",
     method: "GET",
@@ -534,6 +535,11 @@ export const papiRoutes = [
     area: "agent",
     method: "POST",
     path: "/v1/workspaces/{workspaceId}/foundry/agent/host-pairings",
+  },
+  {
+    area: "agent",
+    method: "POST",
+    path: "/v1/workspaces/{workspaceId}/foundry/agent/grok-login",
   },
   {
     area: "agent",

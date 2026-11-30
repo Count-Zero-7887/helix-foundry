@@ -71,6 +71,7 @@ beforeEach(async () => {
     // on pnpm's PATH.
     FOUNDRY_CLAUDE_PATH: join(dir, "no-claude"),
     FOUNDRY_CODEX_PATH: join(dir, "no-codex"),
+    FOUNDRY_GROK_PATH: join(dir, "no-grok"),
   };
 });
 
@@ -547,7 +548,9 @@ describe("Codex's account and sessions", () => {
     );
     checks = await doctor({ env });
     assert.ok(
-      checks.some((c) => !c.ok && c.what === "Claude Code or Codex installed"),
+      checks.some(
+        (c) => !c.ok && c.what === "Claude Code, Codex or Grok installed",
+      ),
     );
 
     delete env.FAKE_CODEX_VERSION;

@@ -20,6 +20,7 @@ import {
   parseAgentEvent,
   planName,
   promptHeight,
+  RUNTIMES,
   payloadText,
   pretty,
   questionOf,
@@ -1522,6 +1523,14 @@ describe("where Founder runs", () => {
     expect(accountText({ kind: "signed_out" }, "codex").text).toBe(
       "Codex isn’t signed in: on that computer, run codex login",
     );
+    expect(accountText({ kind: "signed_out" }, "grok").text).toBe(
+      "Grok isn’t signed in: on that computer, run grok login --device-auth",
+    );
+    expect(
+      accountText({ kind: "outdated", version: "0.2.0" }, "grok", "0.2.101")
+        .text,
+    ).toContain("grok update");
+    expect(RUNTIMES.grok.title).toBe("My Grok account");
     expect(accountText({ kind: "unknown" }, "claude_code").ok).toBe(false);
     expect(accountText({ kind: "unchecked" }, "claude_code")).toEqual({
       text: "Claude Code’s sign-in isn’t known yet",

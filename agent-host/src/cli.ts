@@ -3,17 +3,19 @@
 // Claude Code or Codex you are signed in to on this computer.
 //
 //   pair <code> [--foundry URL] [--name NAME]   pair with the code Foundry showed
-//   run [--claude PATH] [--codex PATH] [--concurrency N]
+//   run [--claude PATH] [--codex PATH] [--grok PATH] [--concurrency N]
 //                                               run the Assistant's turns
-//   install [--claude PATH] [--codex PATH] [--dry-run]
+//   install [--claude PATH] [--codex PATH] [--grok PATH] [--dry-run]
 //                                               keep it running (launchd, systemd)
-//   doctor [--claude PATH] [--codex PATH]       say what stands in the way
+//   doctor [--claude PATH] [--codex PATH] [--grok PATH]
+//                                               say what stands in the way
 
 import { hostname } from "node:os";
 import { parseArgs } from "node:util";
 
 import { claudeCli } from "./claude.ts";
 import { codexCli } from "./codex.ts";
+import { grokCli } from "./grok.ts";
 import { configPath, loadPaired, savePaired } from "./config.ts";
 import { doctor } from "./doctor.ts";
 import { findCli } from "./find.ts";
@@ -23,33 +25,41 @@ import { serve } from "./run.ts";
 import type { Cli } from "./runtime.ts";
 import { VERSION, invoke } from "./version.ts";
 
-const USAGE = `foundry-agent-host ${VERSION}: Helix Foundry's Assistant on your Claude or ChatGPT subscription
+const USAGE = `foundry-agent-host ${VERSION}: Helix Foundry's Assistant on your Claude, ChatGPT or Grok account
 
   pair <code> [--foundry URL] [--name NAME]   pair with the code Foundry showed (default http://127.0.0.1:8081)
-  run [--claude PATH] [--codex PATH] [--concurrency N]
+  run [--claude PATH] [--codex PATH] [--grok PATH] [--concurrency N]
                                               run the Assistant's turns until stopped
-  install [--claude PATH] [--codex PATH] [--dry-run]
+  install [--claude PATH] [--codex PATH] [--grok PATH] [--dry-run]
                                               keep it running at login (launchd on macOS, systemd on Linux)
-  doctor [--claude PATH] [--codex PATH]       say what stands in the way
+  doctor [--claude PATH] [--codex PATH] [--grok PATH]
+                                              say what stands in the way
 `;
 
 const NONE =
-  "Neither Claude Code nor Codex is installed here, or on PATH: install one, or name it with --claude <path> or --codex <path>.";
+  "Neither Claude Code, Codex nor Grok is installed here, or on PATH: install one, or name it with --claude <path>, --codex <path> or --grok <path>.";
 
 /** The CLIs found here (each named one, else looked for): at least one, or undefined. */
 async function found(values: {
   claude?: string;
   codex?: string;
-}): Promise<{ claude?: string; codex?: string } | undefined> {
+  grok?: string;
+}): Promise<{ claude?: string; codex?: string; grok?: string } | undefined> {
   const claude = await findCli("claude", values.claude);
   const codex = await findCli("codex", values.codex);
-  return claude || codex ? { claude, codex } : undefined;
+  const grok = await findCli("grok", values.grok);
+  return claude || codex || grok ? { claude, codex, grok } : undefined;
 }
 
 /** The runtimes of the CLIs found. */
-const runtimes = (f: { claude?: string; codex?: string }): Runtime[] => [
+const runtimes = (f: {
+  claude?: string;
+  codex?: string;
+  grok?: string;
+}): Runtime[] => [
   ...(f.claude ? (["claude_code"] as const) : []),
   ...(f.codex ? (["codex"] as const) : []),
+  ...(f.grok ? (["grok"] as const) : []),
 ];
 
 async function main(argv: string[]): Promise<number> {
@@ -61,6 +71,7 @@ async function main(argv: string[]): Promise<number> {
       name: { type: "string" },
       claude: { type: "string" },
       codex: { type: "string" },
+      grok: { type: "string" },
       concurrency: { type: "string" },
       "dry-run": { type: "boolean" },
       version: { type: "boolean" },
@@ -130,6 +141,7 @@ async function main(argv: string[]): Promise<number> {
         clis: [
           ...(clis.claude ? [claudeCli(clis.claude, env)] : []),
           ...(clis.codex ? [codexCli(clis.codex, env)] : []),
+          ...(clis.grok ? [grokCli(clis.grok, env)] : []),
         ] satisfies Cli[],
         version: VERSION,
         concurrency,
@@ -164,6 +176,7 @@ async function main(argv: string[]): Promise<number> {
       const checks = await doctor({
         claude: values.claude,
         codex: values.codex,
+        grok: values.grok,
       });
       for (const c of checks)
         console.log(

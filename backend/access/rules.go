@@ -46,6 +46,7 @@ var rules = map[string]Rule{
 	foundryv1.FoundryService_UpdateFoundryAgentRuntime_FullMethodName:     Deny,
 	foundryv1.FoundryService_CreateFoundryAgentHostPairing_FullMethodName: Deny,
 	foundryv1.FoundryService_RevokeFoundryAgentHost_FullMethodName:        Deny,
+	foundryv1.FoundryService_StartFoundryAgentGrokLogin_FullMethodName:    Deny,
 
 	// Source grants, restricted members and teams: managed by owners and
 	// admins; a grantee reads its own.
