@@ -293,10 +293,12 @@ WHERE id=? AND ontology_id=? AND active_key=1`, id, ontologyID)
 
 // ListOntologyGenerationsAskedBefore returns at most limit generations that
 // have waited for answers since before asked, oldest first, with their
-// questions: the worker answers each with the agent's defaults.
+// questions. Only workspace-provider drafts accept unattended defaults.
 func (s *mysqlDB) ListOntologyGenerationsAskedBefore(ctx context.Context, asked time.Time, limit int) ([]*model.OntologyGeneration, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT "+ontologyGenerationListColumns+`
-FROM foundry_ontology_generations WHERE status='needs_input' AND asked_at < ? ORDER BY asked_at, id LIMIT ?`, asked.UTC(), limit)
+FROM foundry_ontology_generations WHERE status='needs_input' AND asked_at < ?
+AND COALESCE(input->>'$.draft_runtime', '') = ''
+ORDER BY asked_at, id LIMIT ?`, asked.UTC(), limit)
 	if err != nil {
 		return nil, err
 	}

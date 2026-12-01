@@ -1473,6 +1473,10 @@ message GenerateOntologyRequest {
   // workspace's month of loads is spent, waits for review as without it,
   // and the email says so; so does a draft that fails.
   bool load_when_ready = 9;
+  // Empty uses the workspace draft provider. "codex" sends this draft's inputs
+  // to the local owner's paired ChatGPT subscription. Requires explicit source
+  // choices, the owner's Codex consent, and a draft-capable online helper.
+  string draft_runtime = 10;
 }
 message OntologyGenerationResponse {
   OntologyGeneration generation = 1;

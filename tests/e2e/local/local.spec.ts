@@ -8,6 +8,7 @@ import { e2eLocalPorts } from "../../../mock/env";
 import {
   choose,
   createdOntology,
+  csrfToken,
   explorer,
   file,
   postToWfe,
@@ -63,6 +64,7 @@ const configure = (config: {
     account?: { state: string; subscription?: string } | null;
     // Its Codex's version: the oldest Foundry runs (0.169.0) by default.
     codexVersion?: string;
+    codexDraft?: boolean;
   }[];
   automationStepMs?: number;
 }) =>
@@ -1837,4 +1839,71 @@ test("records how much an ontology helped a workflow, as a hosted Foundry does",
   await expect(
     page.getByRole("note").filter({ hasText: "Made by the workflow" }),
   ).toContainText("Invoice check");
+});
+
+test("chooses ChatGPT for one ontology draft without changing the workspace runtime", async ({
+  page,
+}) => {
+  await configure({
+    aiDefault: false,
+    agentHosts: [
+      { name: "Library helper", runtimes: ["codex"], codexDraft: true },
+    ],
+    ontologyStepMs: 100,
+  });
+  await page.goto("/ontology/ont_acme_contracts/generate");
+  const agent = "/papi/v1/workspaces/ws_acme/foundry/agent/runtime";
+  const consent = await page.request.patch(agent, {
+    data: { runtime: "api", confirmCodex: true },
+    headers: {
+      origin: new URL(page.url()).origin,
+      "x-helix-csrf": await csrfToken(page),
+    },
+  });
+  expect(consent.ok()).toBe(true);
+  await page.reload();
+  const model = page.getByRole("combobox", { name: "Draft model" });
+  await expect(model).toHaveText(/Workspace default/);
+  await choose(model, "ChatGPT via paired helper");
+  await expect(
+    page.getByText(
+      /Generating sends the goal and the sources you selected to ChatGPT/,
+    ),
+  ).toBeVisible();
+  const confirmSources = page.getByRole("checkbox", {
+    name: "Send these sources to ChatGPT for this draft",
+  });
+  const generate = page.getByRole("button", { name: "Generate", exact: true });
+  await expect(generate).toBeDisabled();
+  await expect(page.getByText(/Selected sources \(\d+\)/)).toBeVisible();
+  await confirmSources.check();
+  await expect(generate).toBeEnabled();
+  const source = page.getByRole("checkbox", { name: /Stripe.*synced/ });
+  await expect(
+    page.getByText("Connection · Stripe", { exact: true }),
+  ).toBeVisible();
+  await source.uncheck();
+  await expect(
+    page.getByText("Connection · Stripe", { exact: true }),
+  ).toHaveCount(0);
+  await expect(confirmSources).not.toBeChecked();
+  await source.check();
+  await expect(confirmSources).not.toBeChecked();
+  await expect(generate).toBeDisabled();
+  await confirmSources.check();
+  await choose(model, "Workspace default");
+  await choose(model, "ChatGPT via paired helper");
+  await expect(confirmSources).not.toBeChecked();
+  await expect(generate).toBeDisabled();
+  await confirmSources.check();
+  const sent = page.waitForRequest(
+    (r) => r.method() === "POST" && r.url().includes(":generate"),
+  );
+  await page.getByRole("button", { name: "Generate", exact: true }).click();
+  const payload = (await sent).postDataJSON();
+  expect(payload.draftRuntime).toBe("codex");
+  expect(payload.noConnectors || payload.connectorIds.length).toBeTruthy();
+  await expect(page).toHaveURL(/\/generations\//);
+  const settings = await (await page.request.get(agent)).json();
+  expect(settings.runtime.runtime).toBe("api");
 });

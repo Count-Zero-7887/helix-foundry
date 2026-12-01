@@ -1403,6 +1403,7 @@ export type OntologyGenerationDocument = { id?: string; setId?: string };
 
 /** v1OntologyGeneration: one request to draft an ontology version. */
 export type OntologyGeneration = {
+  draftRuntime?: "codex" | "";
   id: string;
   workspaceId?: string;
   ontologyId?: string;
@@ -1450,7 +1451,7 @@ export type OntologyGeneration = {
   questionRound?: number;
   // When they were asked; unset without questions.
   askedAt?: string | null;
-  // While needs_input: when Helix answers each with the agent's default
+  // For workspace-provider drafts while needs_input: when Helix answers each with the agent's default
   // and carries on (foundry.ontology.answer_days after askedAt, 7 days by
   // default).
   answersDueAt?: string | null;
@@ -1512,6 +1513,7 @@ export type FoundryEventSourcePick = {
  * generation per ontology (ALREADY_EXISTS).
  */
 export type GenerateOntologyRequest = {
+  draftRuntime?: "codex" | "";
   goal?: string;
   connectorIds?: string[];
   // The document sets the draft reads and may route, which become its
@@ -3240,6 +3242,7 @@ export type AgentActionDisplays = {
       }
   );
   generate_ontology: {
+    draft_runtime?: "codex";
     ontology: AgentRef;
     goal?: string;
     // every: connectors lists the workspace's, as they are now (API
@@ -3413,6 +3416,7 @@ export type FoundryAgentHost = {
 };
 /** v1FoundryAgentRuntime */
 export type FoundryAgentRuntime = {
+  codexDraftAvailable?: boolean;
   // Where the workspace's new threads run.
   runtime?: AgentRuntime;
   // Not revoked, newest first.
@@ -5255,8 +5259,9 @@ export type FoundryAiProvider = {
   bedrock?: { region?: string; fips?: boolean };
   // Cohere's API, through its OpenAI-compatible Chat Completions.
   cohere?: Record<string, never>;
-  // The context window models load with; "0" or unset is 65536.
-  ollama?: { baseUrl?: string; contextTokens?: string };
+  // ProtoJSON returns this uint32 as a number and accepts its string form.
+  // Zero or unset uses the default context window.
+  ollama?: { baseUrl?: string; contextTokens?: number | string };
   // baseUrl includes its /v1. maxCallsInFlight is a uint32, so a JSON number
   // (the swagger's int64 format is how it writes every uint32); 0 or unset
   // is 4.

@@ -47,7 +47,9 @@ type Deps struct {
 	Boosts ports.Boosts `optional:"true"`
 	// Databases are the databases a revision reads.
 	Databases ports.Databases `optional:"true"`
-	// Plans says which workspaces' plans let them draft on their own provider.
+	// Subscription connects an opted-in local generation to its paired helper.
+	Subscription *ontologyagent.SubscriptionDrafts `optional:"true"`
+	// Plans says which workspaces can draft on their own provider.
 	Plans ports.PlanReader `optional:"true"`
 	AWS   aws.Config       `optional:"true"`
 }
@@ -108,7 +110,7 @@ func New(d Deps) (*Task, error) {
 	}
 	limits := cfg.Agent.Limits
 	t.generator = &ontologyagent.Generator{
-		DB: d.DB, Snapshots: snapshots, Documents: document.New(client, d.Cfg.Foundry.Sync.DataBucket), Agent: agent, AI: resolver,
+		DB: d.DB, Snapshots: snapshots, Documents: document.New(client, d.Cfg.Foundry.Sync.DataBucket), Agent: agent, AI: resolver, Subscription: d.Subscription,
 		WorkDir: cfg.Agent.WorkDir, MaxWorkBytes: cfg.Agent.MaxWorkBytes, Now: time.Now, Enrichment: d.Cfg.Foundry.Enrichment.Enabled,
 		Limits: ontologyagent.Limits{MaxUSD: limits.MaxUSD, MaxSteps: uint32(limits.MaxSteps), MaxWallSecs: uint64(limits.MaxWallSecs)},
 	}
@@ -171,10 +173,9 @@ func (t *Task) drain(ctx context.Context) {
 }
 
 // answerOverdue answers, with the agent's defaults
-// (agentquestion.Check), the questions of each generation that has waited
-// longer than foundry.ontology.answer_days, and queues it to carry on, so
-// questions no one answers never hold an ontology. One answered or
-// cancelled meanwhile is left as it is.
+// (agentquestion.Check), workspace-provider generations that waited longer
+// than foundry.ontology.answer_days. A subscription draft stays paused until
+// the owner answers or the generation is cancelled.
 func (t *Task) answerOverdue(ctx context.Context) {
 	overdue, err := t.queue.ListOntologyGenerationsAskedBefore(ctx, t.now().Add(-t.cfg.AnswerWait()), overdueBatch)
 	if err != nil {

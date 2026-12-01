@@ -1089,11 +1089,19 @@ const DISPLAYS: {
               const mode = isRecord(e) ? str(e.mode) : undefined;
               return c && mode ? { connector: c, mode } : undefined;
             });
-    if (!ontology || !read || !connectors || !sets || !sources)
+    if (
+      !ontology ||
+      !read ||
+      !connectors ||
+      !sets ||
+      !sources ||
+      (d.draft_runtime !== undefined && d.draft_runtime !== "codex")
+    )
       return undefined;
     return {
       ontology,
       ...opt("goal", str(d.goal) || undefined),
+      ...(d.draft_runtime === "codex" && { draft_runtime: "codex" as const }),
       connectors_read: read,
       connectors,
       document_sets: sets,
@@ -1517,9 +1525,12 @@ const VIEWS: {
           ]
         : []),
     ],
-    does: d.sample
-      ? "Takes the sample company’s ready-made draft as a new version, in seconds, with no AI. Nothing changes until you make it current."
-      : "The ontology agent drafts a new version from these sources. Nothing changes until you make the draft current.",
+    does:
+      d.draft_runtime === "codex"
+        ? "Sends the goal, selected source names, table fields and rows, document text, draft and answers to ChatGPT through your paired helper."
+        : d.sample
+          ? "Takes the sample company’s ready-made draft as a new version, in seconds, with no AI. Nothing changes until you make it current."
+          : "The ontology agent drafts a new version from these sources. Nothing changes until you make the draft current.",
     // The sample's made-up records are only for the sample's own draft.
     ...opt(
       "caution",

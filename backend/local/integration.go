@@ -17,6 +17,7 @@ import (
 	foundryv1 "github.com/helixdb/helix-foundry/backend/pb/gen/go/helix/foundry/v1"
 	"github.com/helixdb/helix-foundry/backend/pkg/id"
 	"github.com/helixdb/helix-foundry/backend/store"
+	"github.com/helixdb/helix-foundry/backend/subscriptiondraft"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -51,7 +52,7 @@ func onlyWorkspace(dir *directory.Store) func(context.Context) string {
 // each with tokens of their own, which nothing else takes. turns is nil while the Assistant is
 // off, and the helpers are then refused.
 func IntegrationHandler(auth *Authenticator, dir *directory.Store, conn *grpc.ClientConn, documents config.DocumentsConfig, automations bool, siteOrigin string,
-	turns *agent.Hosts, logger *slog.Logger) http.Handler {
+	turns *agent.Hosts, logger *slog.Logger, drafts ...*subscriptiondraft.Broker) http.Handler {
 	service := LocalService(dir, conn, documents, automations, siteOrigin, logger)
 	directoryClient := directoryv1.NewDirectoryServiceClient(conn)
 	identity := ownerIdentity(auth, onlyWorkspace(dir))
@@ -72,9 +73,16 @@ func IntegrationHandler(auth *Authenticator, dir *directory.Store, conn *grpc.Cl
 		workspaceID, err := dir.OntologyWorkspace(r.Context(), ontologyID)
 		return integration.HTTPCall{Context: r.Context(), Service: service, Identity: identity, WorkspaceID: workspaceID}, err
 	}))
+	var draft *subscriptiondraft.Broker
+	if len(drafts) > 0 {
+		draft = drafts[0]
+	}
 	var helpers *agentHostHandler
 	if turns != nil {
 		helpers = newAgentHostHandler(dir, turns, logger.With("component", "agent-host"))
+		if draft != nil {
+			helpers.registerDraft(draft)
+		}
 	}
 	hosts := integrationHosts(siteOrigin)
 	crossOrigin := http.NewCrossOriginProtection()
@@ -88,6 +96,9 @@ func IntegrationHandler(auth *Authenticator, dir *directory.Store, conn *grpc.Cl
 		}
 		turnToken, isTurn := bearerToken(r, directory.TurnTokenPrefix)
 		switch {
+		case draft != nil && r.URL.Path == subscriptiondraft.Path+"/chat/completions":
+			draft.ServeHTTP(w, r)
+			return
 		case strings.HasPrefix(r.URL.Path, "/agent-host/") && helpers == nil, isTurn && helpers == nil:
 			refuse(w, "Founder is off on this install")
 			return

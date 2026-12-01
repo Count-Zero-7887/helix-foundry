@@ -152,6 +152,9 @@ func foundryOperations(s *Service, allows func(string) bool) (names []any, paylo
 		if s.Events && op.events != "" {
 			doc = op.events
 		}
+		if op.name == "generate_ontology" && s.AgentHosts {
+			doc += " To use the owner's paired ChatGPT subscription for this run, add draft_runtime: \"codex\", explicitly name connector_ids or set no_connectors, and leave sample empty. Obtain the owner's choice to send the goal, selected source names, table fields and rows, document text, draft and answers to ChatGPT. Check codex_draft_available with " + toolFoundryGetAssistantRuntime + "."
+		}
 		names = append(names, op.name)
 		lines = append(lines, "- "+op.name+": "+doc)
 	}

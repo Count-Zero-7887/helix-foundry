@@ -43,3 +43,21 @@ func TestGenerateOntologyTakesTheSampleAsTheBackendDoes(t *testing.T) {
 		assert.Contains(t, err.Error(), `with sample "acme" exactly one connector, one document set and no event_sources`, name)
 	}
 }
+
+func TestPrepareCodexOntologyGeneration(t *testing.T) {
+	target := FoundryOperationInput{Operation: "generate_ontology", Target: "ontology:workspace-1/ontology-1", Payload: map[string]any{"draft_runtime": "codex", "connector_ids": []any{"connector-1"}}}
+	service := &Service{AgentHosts: true}
+	op, err := service.ValidateFoundryOperation(context.Background(), reader(), target)
+	require.NoError(t, err)
+	assert.Equal(t, "codex", op.(GenerateOntologyOperation).req.GetDraftRuntime())
+	assert.Contains(t, string(op.CanonicalPayload()), `"draft_runtime":"codex"`)
+	service.AgentHosts = false
+	_, err = service.ValidateFoundryOperation(context.Background(), reader(), target)
+	require.Error(t, err)
+	service.AgentHosts = true
+	for _, bad := range []map[string]any{{"draft_runtime": "codex"}, {"draft_runtime": "other", "no_connectors": true}, {"draft_runtime": "codex", "sample": "acme", "connector_ids": []any{"c"}, "document_set_ids": []any{"s"}}} {
+		target.Payload = bad
+		_, err = service.ValidateFoundryOperation(context.Background(), reader(), target)
+		require.Error(t, err)
+	}
+}

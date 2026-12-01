@@ -42,6 +42,7 @@ export const RECHECK_MS = 30_000;
 export const SWEEP_MS = 60 * 60_000;
 
 export type RunOptions = {
+  draft?: (signal: AbortSignal) => Promise<void>;
   foundry: Foundry;
   /** The CLIs it runs, one per runtime: at least one. */
   clis: Cli[];
@@ -236,11 +237,18 @@ async function serving(
       opts.ended?.(end, cli);
     },
   };
+  const draftStop = new AbortController();
+  const draftSignal = opts.signal
+    ? AbortSignal.any([opts.signal, draftStop.signal])
+    : draftStop.signal;
+  const drafts = opts.draft?.(draftSignal);
   try {
     await Promise.all(
       Array.from({ length: opts.concurrency }, () => slot(ran, accounts, log)),
     );
   } finally {
+    draftStop.abort();
+    await drafts;
     clearInterval(checking);
     clearInterval(rechecking);
     clearInterval(sweeping);

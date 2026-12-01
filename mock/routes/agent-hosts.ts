@@ -49,6 +49,7 @@ type Knobs = {
     online?: boolean;
     account?: Account | null;
     codexVersion?: string;
+    codexDraft?: boolean;
   }[];
 };
 const knobs = config as typeof config & Knobs;
@@ -271,6 +272,42 @@ export function helperFailure(runtime: AgentRuntime): string | undefined {
   }
 }
 
+// A chat-only fixture never advertises draft support.
+function codexDraftAvailable(ws: string) {
+  return (
+    !!LOCAL_TOKEN &&
+    state.codexConfirmed.has(ws) &&
+    !!knobs.agentHosts?.some((host, i) => {
+      if (
+        !host.codexDraft ||
+        host.online === false ||
+        state.revoked.has(`01JHOST${String(i).padStart(19, "0")}`)
+      )
+        return false;
+      return accountsOf(host.runtimes, host.account, host.codexVersion).some(
+        (account) =>
+          account.runtime === "codex" &&
+          account.state === "signed_in" &&
+          !!account.subscription &&
+          !account.outdated,
+      );
+    })
+  );
+}
+
+export function codexDraftRefusal(ws: string, userId: string) {
+  return (
+    owner(ws, userId) ??
+    (!codexDraftAvailable(ws)
+      ? refused(
+          ws,
+          "FOUNDRY_CODEX_DRAFT_UNAVAILABLE",
+          "Confirm Codex and start a draft-capable helper signed in to ChatGPT.",
+        )
+      : undefined)
+  );
+}
+
 /** Where the workspace's Assistant runs, as GET runtime answers it. */
 export function runtimeOf(ws: string): FoundryAgentRuntimeResponse {
   const listed = hosts();
@@ -283,6 +320,7 @@ export function runtimeOf(ws: string): FoundryAgentRuntimeResponse {
       hosts: listed,
       online,
       codexConfirmedAt: state.codexConfirmed.get(ws) ?? null,
+      codexDraftAvailable: codexDraftAvailable(ws),
       codexMinVersion: CODEX_MIN,
       grokModel: state.grokModel.get(ws) ?? "",
       grokMinVersion: GROK_MIN,

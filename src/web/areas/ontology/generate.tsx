@@ -1,3 +1,4 @@
+import { useDraftRuntime } from "./draft-runtime";
 import { useEffect, useState } from "react";
 import {
   Link,
@@ -25,11 +26,7 @@ import {
   documentQueries,
   documentSetQueries,
 } from "../documents/documents-api";
-import {
-  AiRefusal,
-  SettingsLinked,
-  useAiConfigured,
-} from "../workspace/ai-gate";
+import { AiRefusal, SettingsLinked } from "../workspace/ai-gate";
 import { GoalPanel, SourcesPicker, type EventChoices } from "./generate-parts";
 import {
   MAX_GOAL,
@@ -178,7 +175,6 @@ export function GeneratePage() {
     [pending, setPending] = useState(false);
   // Locally, drafting waits for an AI provider: the WFE refuses it until an
   // owner chooses one.
-  const aiReady = useAiConfigured();
   const sources = generationSources(
     {
       connectorIds: chosen,
@@ -193,6 +189,12 @@ export function GeneratePage() {
       documents: documents.data,
     },
   );
+  const draft = useDraftRuntime(
+    sources.request,
+    connectors.data?.connectors,
+    sets.data,
+  );
+  const aiReady = draft.workspaceGate;
   const live = generations.data?.generations?.find(isUnderWay);
   const crumbs = [
     { label: "Ontologies", to: paths.ontologies() },
@@ -221,6 +223,7 @@ export function GeneratePage() {
       const res = await generateOntology(id, o, {
         goal: goal.trim() || undefined,
         ...sources.request,
+        ...draft.request,
       });
       await qc.invalidateQueries({ queryKey: [id, "ontology", o] });
       navigate(paths.generation(o, res.generation!.id));
@@ -315,6 +318,7 @@ export function GeneratePage() {
                 </Link>
               </p>
             )}
+            {draft.picker}
             <AiRefusal
               action="Generating an ontology"
               error={error}
@@ -338,6 +342,7 @@ export function GeneratePage() {
                   goalText === null ||
                   chosenSets === null ||
                   chosenEvents === null ||
+                  draft.blocked ||
                   aiReady === false
                 }
                 onClick={() => void submit()}

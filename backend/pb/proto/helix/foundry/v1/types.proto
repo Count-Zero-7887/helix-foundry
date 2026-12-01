@@ -1001,13 +1001,15 @@ message OntologyGeneration {
   repeated OntologyGenerationQuestion questions = 23;
   // When the questions were asked; unset without questions.
   google.protobuf.Timestamp asked_at = 24;
-  // While status is needs_input: when Helix answers every question with the
+  // For workspace-provider drafts while status is needs_input: when Helix answers every question with the
   // agent's default and carries on (foundry.ontology.answer_days after
   // asked_at).
   google.protobuf.Timestamp answers_due_at = 25;
   // Which round of questions questions are, from 1 (0 without questions):
   // each answer lets the agent ask again. AnswerOntologyGeneration names it.
   int32 question_round = 26;
+  // The runtime explicitly chosen for this draft. Empty uses the workspace provider.
+  string draft_runtime = 27;
 }
 
 message OntologyGenerationTable {
@@ -2889,6 +2891,8 @@ message FoundryAgentRuntime {
   string grok_min_version = 7;
   // A device sign-in in progress for this workspace, while it hasn't expired.
   FoundryAgentGrokLogin grok_login = 8;
+  // An online paired helper can currently draft ontologies on this owner's ChatGPT plan.
+  bool codex_draft_available = 9;
 }
 
 // FoundryAgentGrokLogin is a device-code sign-in the helper started for the

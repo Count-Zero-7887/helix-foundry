@@ -1,3 +1,4 @@
+import { useDraftRuntime } from "./draft-runtime";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -34,11 +35,7 @@ import {
   documentSetQueries,
 } from "../documents/documents-api";
 import { andList } from "../documents/model";
-import {
-  AiRefusal,
-  SettingsLinked,
-  useAiConfigured,
-} from "../workspace/ai-gate";
+import { AiRefusal, SettingsLinked } from "../workspace/ai-gate";
 import { AgentSetup } from "./agent-setup";
 import { formatLabel, versionFormat } from "./format";
 import { GoalPanel, SourcesPicker, type EventChoices } from "./generate-parts";
@@ -234,7 +231,6 @@ export function SetupFlow({
     [error, setError] = useState<unknown>(null);
   // Locally, drafting waits for an AI provider: the WFE refuses it until an
   // owner chooses one.
-  const aiReady = useAiConfigured();
   // Why the current version can't be loaded, besides its rules (NotLoaded
   // says that).
   const refusal = useMemo(
@@ -283,6 +279,12 @@ export function SetupFlow({
     },
     params.get("step") ?? (before ? "draft" : null),
   );
+  const draft = useDraftRuntime(
+    wizard.request,
+    connectors.data?.connectors,
+    sets.data,
+  );
+  const aiReady = draft.workspaceGate;
   const at = DRAFT_STEPS.indexOf(wizard.current),
     reached = setup.step === "draft" ? 0 : ONTOLOGY_STEPS.indexOf(setup.step);
   // Once a draft is under way, its steps say what it was asked for: its
@@ -340,7 +342,7 @@ export function SetupFlow({
     setPending(true);
     setError(null);
     try {
-      await generateOntology(id, o, wizard.request);
+      await generateOntology(id, o, { ...wizard.request, ...draft.request });
       if (saved) forgetNewOntology(id);
       setParams({}, { replace: true });
     } catch (e) {
@@ -560,6 +562,7 @@ export function SetupFlow({
                                 {s.state.note}
                               </p>
                             )}
+                            {s.id === "draft" && draft.picker}
                             {s.id === "draft" && (
                               <AiRefusal
                                 action="Generating an ontology"
@@ -601,7 +604,9 @@ export function SetupFlow({
                                   icon={failed ? RotateCcw : Sparkles}
                                   pending={pending}
                                   disabled={
-                                    !wizard.request || aiReady === false
+                                    !wizard.request ||
+                                    draft.blocked ||
+                                    aiReady === false
                                   }
                                   onClick={() => void generate()}
                                 >

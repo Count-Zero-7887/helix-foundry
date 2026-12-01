@@ -539,8 +539,17 @@ func (s *Service) ValidateFoundryOperation(ctx context.Context, identity *Identi
 			payload.Sample != "" && (payload.Sample != sample.Acme || len(payload.ConnectorIDs) != 1 || len(payload.DocumentSetIDs) != 1 || len(payload.EventSources) > 0) {
 			return nil, malformed
 		}
+		if payload.DraftRuntime != "" {
+			if !s.AgentHosts {
+				return nil, status.Error(codes.FailedPrecondition, "draft_runtime is available only on a local install with a paired helper")
+			}
+			if payload.DraftRuntime != "codex" || payload.Sample != "" || len(payload.ConnectorIDs) == 0 && !payload.NoConnectors {
+				return nil, invalid("draft_runtime must be codex, with explicit connector_ids or no_connectors and no sample")
+			}
+		}
 		req := &foundryv1.GenerateOntologyRequest{
-			WorkspaceId: workspaceID, OntologyId: ontologyID, Goal: payload.Goal,
+			DraftRuntime: payload.DraftRuntime,
+			WorkspaceId:  workspaceID, OntologyId: ontologyID, Goal: payload.Goal,
 			ConnectorIds: payload.ConnectorIDs, DocumentSetIds: payload.DocumentSetIDs, NoConnectors: payload.NoConnectors, Sample: payload.Sample,
 		}
 		if !s.Events && len(payload.EventSources) > 0 {
@@ -1001,6 +1010,7 @@ func (o SyncConnectorOperation) Execute(ctx context.Context, s *Service, _ *Iden
 }
 
 type GenerateOntologyPayload struct {
+	DraftRuntime   string                   `json:"draft_runtime,omitempty"`
 	Goal           string                   `json:"goal,omitempty"`
 	ConnectorIDs   []string                 `json:"connector_ids,omitempty"`
 	DocumentSetIDs []string                 `json:"document_set_ids,omitempty"`

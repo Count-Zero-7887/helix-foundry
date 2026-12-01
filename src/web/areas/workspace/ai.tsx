@@ -357,10 +357,11 @@ function OwnerForm({
       return {
         server,
         url: server === "other" ? o?.baseUrl || "" : "",
-        contextTokens:
+        contextTokens: String(
           o?.contextTokens && o.contextTokens !== "0"
             ? o.contextTokens
-            : String(AI.OLLAMA_CONTEXT.default),
+            : AI.OLLAMA_CONTEXT.default,
+        ),
       };
     }),
     [bedrock, setBedrock] = useState<Bedrock>(

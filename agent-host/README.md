@@ -48,6 +48,14 @@ What still runs, and is yours: a tool of your MCP servers, plugins or apps that 
 
 `test/real-codex.test.ts` checks all of this against the real `codex app-server` (`REAL_CODEX`; CI runs the 0.169.0 pinned as a dev dependency), signed in with `codex login --with-api-key` and a fake key in a throwaway `CODEX_HOME` whose own `config.toml` points Codex at a stand-in Responses API (`openai_base_url`), sets `approval_policy = "never"`, a full-access sandbox, an auto reviewer, the shell and sub-agents on, allows `touch` by an exec rule, and adds MCP servers of the person's (one named `foundry`, one with a writing and a reading tool). It proves, in code mode (the default models' `exec` tool) and with direct tools (`gpt-5.5`): no shell, exec or sub-agent tool is offered, and one the model calls anyway is unsupported; Foundry's tools are called with the turn's token, unasked, and answered; `apply_patch` and the person's writing tool are declined and nothing is written; the token is in no argument and nothing under `CODEX_HOME`; the next turn resumes the Codex thread; and the helper deletes it. Where `/etc/codex` is writable (CI makes it so), it plants a `managed_config.toml` that turns the shell and sub-agents back on, then one that sets `approval_policy = "never"`, and proves the turn fails before the model is called, and `doctor`'s check names them. A ChatGPT plan's `account/read` is the fake app-server's (`test/fake-codex.mjs`): no ChatGPT login exists on CI.
 
+## Ontology drafts with ChatGPT
+
+On a Foundry build with subscription generation, choosing **My ChatGPT subscription** for a generation sends its selected source context to the paired computer. The helper uses the official signed-in Codex app-server. Each model call starts an ephemeral thread. Foundry supplies the full generation transcript, validates the proposed function calls, and executes them in its own generation process. The helper returns the model response or a fixed error code.
+
+Drafts use a separate polling slot. The helper checks the account, OpenAI endpoint, disabled MCP inventory, read-only sandbox, and absence of instruction files before supplying input. On macOS, a subprocess-only sandbox also excludes global AGENTS.md and SKILL.md files. On platforms where global instructions appear in the thread, the draft returns unavailable. If Foundry cancels the generation or the helper loses contact with the broker, the helper stops the pending model call.
+
+To test an existing ChatGPT subscription with synthetic inputs, point `REAL_DRAFT_CODEX` at the signed-in Codex executable and run `node --test test/real-draft.test.ts` from this directory. The test asks for one fictional record, provides its color, and checks the model’s structured answer.
+
 ## Develop
 
 ```sh

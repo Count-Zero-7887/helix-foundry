@@ -118,6 +118,7 @@ func (s *Service) agentRuntimeResponse(ctx context.Context, hosts foundryagent.H
 		CodexMinVersion: foundryagent.MinCodexVersion, GrokModel: setting.GrokModel, GrokMinVersion: foundryagent.MinGrokVersion}
 	if setting.CodexConfirmedAt != nil {
 		out.CodexConfirmedAt = timestamppb.New(*setting.CodexConfirmedAt)
+		out.CodexDraftAvailable = s.deps.CodexDraftAvailable != nil && s.deps.CodexDraftAvailable(workspaceID)
 	}
 	if login, ok, err := hosts.ActiveGrokLogin(ctx, workspaceID); err != nil {
 		return nil, status.Errorf(codes.Internal, "read the Grok sign-in: %v", err)

@@ -149,12 +149,19 @@ describe("the Ollama card", () => {
     expect(html).toContain("Test and save");
   });
 
-  it("starts from the saved server, window and models", async () => {
+  const windows = [
+    [131072, "131072"],
+    ["131072", "131072"],
+    [0, "65536"],
+    ["0", "65536"],
+    [undefined, "65536"],
+  ] as const;
+  it.each(windows)("restores Ollama window %j", async (contextTokens, want) => {
     const saved: wfe.FoundryAiConfig = {
       id: "cfg_1",
       kind: "FOUNDRY_AI_KIND_OLLAMA",
       provider: {
-        ollama: { baseUrl: "http://gpu.lan:11434", contextTokens: "65536" },
+        ollama: { baseUrl: "http://gpu.lan:11434", contextTokens },
       },
       models: {
         ...free("qwen3.5:9b"),
@@ -192,7 +199,7 @@ describe("the Ollama card", () => {
     expect(field(html, "Server address")).toContain(
       'value="http://gpu.lan:11434"',
     );
-    expect(field(html, "Context window")).toContain('value="65536"');
+    expect(field(html, "Context window")).toContain(`value="${want}"`);
     // A model per task, as saved, as the server lists it.
     expect(field(html, "Drafting")).toContain("qwen3.5:9b · 6.6 GB");
     expect(field(html, "Reading documents")).toContain("qwen3.5:4b · 3.4 GB");

@@ -3,6 +3,15 @@
 // the helper's hxh_ token. Nothing else reaches Foundry from here: the CLI
 // calls Foundry's tools itself, at /mcp, with the turn's hxr_ token.
 
+import type { DraftRequest, DraftResult } from "./draft-message.ts";
+
+export type DraftJob = {
+  job_id: string;
+  generation_id: string;
+  workspace_id: string;
+  request: DraftRequest;
+};
+
 /** A runtime a helper runs: the CLI it drives. */
 export type Runtime = "claude_code" | "codex" | "grok";
 
@@ -194,6 +203,26 @@ export class Foundry {
         { runtimes, version, accounts },
         signal,
       )) ?? {}
+    );
+  }
+
+  claimDraft(signal: AbortSignal) {
+    return this.call<DraftJob>("/agent-host/draft/claim", {}, signal);
+  }
+
+  async activeDraft(id: string, signal: AbortSignal) {
+    await this.call(
+      `/agent-host/draft/jobs/${encodeURIComponent(id)}/active`,
+      {},
+      signal,
+    );
+  }
+
+  async finishDraft(id: string, result: DraftResult, signal: AbortSignal) {
+    await this.call(
+      `/agent-host/draft/jobs/${encodeURIComponent(id)}/finish`,
+      result,
+      signal,
     );
   }
 

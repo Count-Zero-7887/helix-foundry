@@ -168,8 +168,11 @@ type OntologyGenerationAsked struct {
 // OntologyGenerationInput is what the generation was asked to cover. The
 // worker reads each table's newest snapshot, which may be later than SyncID.
 type OntologyGenerationInput struct {
-	Revise *OntologyRevision         `json:"revise,omitempty"`
-	Tables []OntologyGenerationTable `json:"tables"`
+	// DraftRuntime is "codex" for a per-generation subscription draft. Older
+	// inputs and ordinary workspace-provider generations leave it empty.
+	DraftRuntime string                    `json:"draft_runtime,omitempty"`
+	Revise       *OntologyRevision         `json:"revise,omitempty"`
+	Tables       []OntologyGenerationTable `json:"tables"`
 	// DocumentSetIDs are the document sets the draft reads, none when empty:
 	// the agent reads each set's newest uploaded documents when the
 	// generation runs, and drafts the types, props and links extraction fills

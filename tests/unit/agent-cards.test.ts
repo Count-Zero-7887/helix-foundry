@@ -1216,6 +1216,15 @@ describe("cardView", () => {
       "None",
       "e (LATER)",
     ]);
+    expect(
+      view("generate_ontology", {
+        ontology: ONT,
+        connectors_read: "chosen",
+        connectors: [{ id: "c", name: "Books" }],
+        document_sets: [],
+        draft_runtime: "codex",
+      }).does,
+    ).toContain("to ChatGPT through your paired helper");
     expect(facts("a generation of documents alone").Connections).toBe(
       "None: documents only",
     );

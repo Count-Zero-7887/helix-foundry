@@ -1,3 +1,4 @@
+import { useDraftRuntime } from "./draft-runtime";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -35,7 +36,7 @@ import {
   documentQueries,
   documentSetQueries,
 } from "../documents/documents-api";
-import { AiGate, useAiConfigured } from "../workspace/ai-gate";
+import { AiGate } from "../workspace/ai-gate";
 import { DASHBOARD_URL } from "../workspace/members";
 import { AgentSetup } from "./agent-setup";
 import { createDatabase, createProject, databasesQuery } from "./databases-api";
@@ -277,7 +278,6 @@ export function NewOntologyPage() {
     [error, setError] = useState<unknown>(null);
   // Locally, the first draft waits for an AI provider: the ontology is
   // still created, and its page says why its draft didn't start.
-  const aiReady = useAiConfigured();
   // Set once the ontology exists (or on Cancel): these are no longer kept.
   const created = useRef(false);
   const entry: Saved = {
@@ -321,6 +321,12 @@ export function NewOntologyPage() {
         facts,
         params.get("step"),
       );
+  const runtime = useDraftRuntime(
+    wizard.request?.generate,
+    connectors.data?.connectors,
+    sets.data,
+  );
+  const aiReady = runtime.workspaceGate;
   const at = wizard.steps.findIndex((s) => s.id === wizard.current),
     step = wizard.steps[at]!;
   const choosing = onboarding && !own;
@@ -434,6 +440,7 @@ export function NewOntologyPage() {
       keep(id, { ...entry, ontologyId: o });
       const [to, state] = await generateOntology(id, o, {
         ...request.generate,
+        ...runtime.request,
         ...(first ? { loadWhenReady: true } : {}),
       }).then(
         (res): [string, Arrival] => [
@@ -670,6 +677,7 @@ export function NewOntologyPage() {
                       {s.state.note}
                     </p>
                   )}
+                  {s.id === "review" && runtime.picker}
                   {s.id === "review" && aiReady === false && (
                     <AiGate action="Its first draft" />
                   )}
@@ -746,7 +754,7 @@ export function NewOntologyPage() {
                         variant="primary"
                         icon={Sparkles}
                         pending={pending}
-                        disabled={!wizard.request}
+                        disabled={!wizard.request || runtime.blocked}
                         onClick={() => void create()}
                       >
                         {aiReady === false ? "Create" : "Create and generate"}

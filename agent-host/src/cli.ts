@@ -17,6 +17,8 @@ import { claudeCli } from "./claude.ts";
 import { codexCli } from "./codex.ts";
 import { grokCli } from "./grok.ts";
 import { configPath, loadPaired, savePaired } from "./config.ts";
+import { runDraft } from "./draft-codex.ts";
+import { serveDrafts } from "./draft-poll.ts";
 import { doctor } from "./doctor.ts";
 import { findCli } from "./find.ts";
 import { Foundry, type Runtime } from "./foundry.ts";
@@ -136,8 +138,18 @@ async function main(argv: string[]): Promise<number> {
       for (const signal of ["SIGINT", "SIGTERM"] as const)
         process.once(signal, () => stop.abort());
       const env = process.env;
+      const foundry = new Foundry(paired.foundry, paired.token);
+      const codex = clis.codex;
       await serve({
-        foundry: new Foundry(paired.foundry, paired.token),
+        foundry,
+        draft: codex
+          ? (signal) =>
+              serveDrafts(
+                foundry,
+                (req, stop) => runDraft(codex, env, req, stop),
+                signal,
+              )
+          : undefined,
         clis: [
           ...(clis.claude ? [claudeCli(clis.claude, env)] : []),
           ...(clis.codex ? [codexCli(clis.codex, env)] : []),

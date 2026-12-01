@@ -35,6 +35,7 @@ import (
 	"github.com/helixdb/helix-foundry/backend/local"
 	"github.com/helixdb/helix-foundry/backend/local/directory"
 	"github.com/helixdb/helix-foundry/backend/local/relay"
+	"github.com/helixdb/helix-foundry/backend/ontologyagent"
 	directoryv1 "github.com/helixdb/helix-foundry/backend/pb/gen/go/helix/foundry/directory/v1"
 	foundryv1 "github.com/helixdb/helix-foundry/backend/pb/gen/go/helix/foundry/v1"
 	"github.com/helixdb/helix-foundry/backend/pkg/helixgateway"
@@ -44,6 +45,7 @@ import (
 	foundryreadservice "github.com/helixdb/helix-foundry/backend/services/foundry-read"
 	"github.com/helixdb/helix-foundry/backend/slackbot"
 	"github.com/helixdb/helix-foundry/backend/store"
+	"github.com/helixdb/helix-foundry/backend/subscriptiondraft"
 	"github.com/helixdb/helix-foundry/backend/syncer"
 	foundryagentworker "github.com/helixdb/helix-foundry/backend/workers/foundry-agent-worker"
 	foundryaskworker "github.com/helixdb/helix-foundry/backend/workers/foundry-ask-worker"
@@ -163,7 +165,13 @@ func run(parent context.Context, cfg *Config) error {
 	if err != nil {
 		return err
 	}
-	f, err := newFront(ctx, cfg, logger, probes, directorySvc, dir, st, awsCfg, detector, link)
+	drafts := subscriptiondraft.New()
+	_, restPort, err := net.SplitHostPort(cfg.Local.Listen.REST)
+	if err != nil {
+		return fmt.Errorf("local REST listen address: %w", err)
+	}
+	subscription := &ontologyagent.SubscriptionDrafts{Open: drafts.Open, Model: subscriptiondraft.Model, BaseURL: "http://" + net.JoinHostPort("127.0.0.1", restPort) + subscriptiondraft.Path}
+	f, err := newFront(ctx, cfg, logger, probes, directorySvc, dir, st, awsCfg, detector, link, drafts)
 	if err != nil {
 		return err
 	}
@@ -172,7 +180,7 @@ func run(parent context.Context, cfg *Config) error {
 	if link != nil {
 		relayed = link.Transport()
 	}
-	parts, err := buildWorkers(fcfg, logger, probes, st, awsCfg, dbs, local.People{Directory: dir}, f.sessions, relayed)
+	parts, err := buildWorkers(fcfg, logger, probes, st, awsCfg, dbs, local.People{Directory: dir}, f.sessions, relayed, subscription)
 	if err != nil {
 		_ = f.Stop(ctx)
 		return err
@@ -295,7 +303,7 @@ const sweepUnclaimedEvery = 30 * time.Second
 // served without api.ActorInterceptor: nothing stands between the site and
 // it.
 func newFront(ctx context.Context, cfg *Config, logger *slog.Logger, probes *probes, directorySvc *directory.Service, dir *directory.Store,
-	st store.Store, awsCfg aws.Config, detector *detect.Detector, link *relay.Relay) (*front, error) {
+	st store.Store, awsCfg aws.Config, detector *detect.Detector, link *relay.Relay, drafts *subscriptiondraft.Broker) (*front, error) {
 	auth, err := local.NewAuthenticator(cfg.Local.SiteToken, dir, st, logger.With("component", "auth"))
 	if err != nil {
 		return nil, err
@@ -330,7 +338,7 @@ func newFront(ctx context.Context, cfg *Config, logger *slog.Logger, probes *pro
 		Documents: document.New(s3.NewFromConfig(awsCfg), fcfg.Foundry.Sync.DataBucket),
 		Databases: dbs,
 		Graph:     local.GraphReader{Directory: directorySvc}, People: local.People{Directory: dir},
-		LocalAI: detector, AgentSessions: sessions, AgentHosts: dir,
+		LocalAI: detector, AgentSessions: sessions, AgentHosts: dir, CodexDraftAvailable: drafts.Available,
 		AgentHostURL: fmt.Sprintf("http://127.0.0.1:%d", cfg.Local.MCPPort), Relay: linker,
 	})
 	if err != nil {
@@ -360,10 +368,11 @@ func newFront(ctx context.Context, cfg *Config, logger *slog.Logger, probes *pro
 		turns = &foundryagent.Hosts{DB: st, Sessions: sessions, Keys: keys, Databases: dbs, Cfg: fcfg.Foundry.Agent, Now: time.Now}
 		f.turns = turns
 	}
-	integrations := local.IntegrationHandler(auth, dir, ep.GatewayConn, fcfg.Foundry.Documents, fcfg.Foundry.Automations.Enabled, cfg.Local.SiteOrigin, turns, logger.With("component", "integration"))
+	integrations := local.IntegrationHandler(auth, dir, ep.GatewayConn, fcfg.Foundry.Documents, fcfg.Foundry.Automations.Enabled, cfg.Local.SiteOrigin, turns, logger.With("component", "integration"), drafts)
 	ep.RegisterHTTPHandler("/mcp", integrations)
 	ep.RegisterHTTPHandler("/v1/ontologies/", integrations)
 	ep.RegisterHTTPHandler("/agent-host/", integrations)
+	ep.RegisterHTTPHandler("/subscription-draft/", integrations)
 	return f, nil
 }
 
@@ -407,7 +416,7 @@ func (f *front) Stop(ctx context.Context) error {
 // install lacks are nil: no plan is sold (PlanReader) and nothing is
 // boosted (Boosts).
 func buildWorkers(cfg *foundryconfig.Config, logger *slog.Logger, probes *probes, st store.Store, awsCfg aws.Config,
-	dbs ports.Databases, people ports.People, sessions integration.SessionHost, relayed *slackbot.Relayed) ([]component, error) {
+	dbs ports.Databases, people ports.People, sessions integration.SessionHost, relayed *slackbot.Relayed, subscription *ontologyagent.SubscriptionDrafts) ([]component, error) {
 	c := dig.New()
 	for _, provide := range []any{
 		func() *foundryconfig.Config { return cfg },
@@ -417,6 +426,7 @@ func buildWorkers(cfg *foundryconfig.Config, logger *slog.Logger, probes *probes
 		func() aws.Config { return awsCfg },
 		func() ports.Databases { return dbs },
 		func() ports.People { return people },
+		func() *ontologyagent.SubscriptionDrafts { return subscription },
 		func() integration.SessionHost { return sessions },
 	} {
 		if err := c.Provide(provide); err != nil {

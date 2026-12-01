@@ -240,6 +240,9 @@ var cardViews = map[string]func(json.RawMessage) (cardView, error){
 		out := cardView{title: "Draft a new version of " + quoted(d.Ontology), run: "Generate",
 			facts: []fact{{"Ontology", nameOf(d.Ontology)}, {"Goal", goal}, {"Connections", connectors}, {"Document sets", sets}},
 			does:  "The ontology agent drafts a new version from these sources. Nothing changes until you make the draft current."}
+		if d.DraftRuntime == "codex" {
+			out.does = "Sends the goal, selected source names, table fields and rows, document text, draft and answers to ChatGPT through your paired helper."
+		}
 		if len(d.EventSources) > 0 {
 			out.facts = append(out.facts, fact{"API sources", listOf(d.EventSources, func(e agent.EventSourceDisplay) string {
 				mode, ok := sourceModes[e.Mode]

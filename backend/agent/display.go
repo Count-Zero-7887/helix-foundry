@@ -82,6 +82,7 @@ const (
 
 // GenerateDisplay is generate_ontology's: the draft's goal and what it reads.
 type GenerateDisplay struct {
+	DraftRuntime   string               `json:"draft_runtime,omitempty"`
 	Ontology       Ref                  `json:"ontology"`
 	Goal           string               `json:"goal,omitempty"`
 	ConnectorsRead ConnectorScope       `json:"connectors_read"`
@@ -479,7 +480,7 @@ func (c Cards) describe(ctx context.Context, a integration.PreparedAction, t tar
 		if err := decode(&p); err != nil {
 			return nil, err
 		}
-		out := GenerateDisplay{Ontology: ontology, Goal: p.Goal, Sample: p.Sample, Connectors: []ConnectorRef{}, DocumentSets: []Ref{}}
+		out := GenerateDisplay{DraftRuntime: p.DraftRuntime, Ontology: ontology, Goal: p.Goal, Sample: p.Sample, Connectors: []ConnectorRef{}, DocumentSets: []Ref{}}
 		switch {
 		case p.NoConnectors:
 			out.ConnectorsRead = ConnectorsNone
