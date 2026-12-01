@@ -187,12 +187,7 @@ func TestLocalFilesSyncStandIn(t *testing.T) {
 	}
 	for _, rel := range []string{"alpha.md", "beta.txt", "gamma.markdown", "sub/delta.md"} {
 		row := got[rel]
-		body := strings.TrimSuffix(rel, filepath.Ext(rel))
-		if rel == "sub/delta.md" {
-			body = "delta\n"
-		} else {
-			body = strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel)) + "\n"
-		}
+		body := strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel)) + "\n"
 		id := localFileID("notes", "unknown", rel)
 		if row["id"] != id || row["feed"] != "notes" || row["role"] != "unknown" || row["content_sha256"] != shaHex(body) || row["derived"] != false {
 			t.Fatalf("%s row = %#v", rel, row)
@@ -227,9 +222,13 @@ func TestLocalFilesSyncStandIn(t *testing.T) {
 	}
 
 	// An in-place edit keeps the id and the stream and stores the new text.
+	id := localFileID("notes", "unknown", "alpha.md")
 	writeFileAt(t, filepath.Join(notes, "alpha.md"), "alpha edited\n", time.Time{})
 	rows = syncFiles(t, k, settings, docs)
-	if len(docs.puts) != 1 || docs.puts[0].doc.ExternalID != localFileID("notes", "unknown", "alpha.md") || docs.puts[0].stream != "notes_text" {
+	if row := rowsByPath(rows)["alpha.md"]; row["id"] != id || row["content_sha256"] != shaHex("alpha edited\n") {
+		t.Fatalf("edited row = %#v", row)
+	}
+	if len(docs.puts) != 1 || docs.puts[0].doc.ExternalID != id || docs.puts[0].stream != "notes_text" {
 		t.Fatalf("edit put = %+v", docs.puts)
 	}
 	if !bytes.HasSuffix(docs.puts[0].doc.Text, []byte("alpha edited\n")) {
@@ -248,9 +247,11 @@ func TestLocalFilesSyncStandIn(t *testing.T) {
 	}
 
 	// Restoring the earlier bytes keeps the id and the current bytes win.
-	id := localFileID("notes", "unknown", "alpha.md")
 	writeFileAt(t, filepath.Join(notes, "alpha.md"), "alpha\n", time.Time{})
 	rows = syncFiles(t, k, settings, docs)
+	if row := rowsByPath(rows)["alpha.md"]; row["id"] != id || row["content_sha256"] != shaHex("alpha\n") {
+		t.Fatalf("restored row = %#v", row)
+	}
 	if len(docs.puts) != 1 || docs.puts[0].doc.ExternalID != id || !bytes.HasSuffix(docs.puts[0].doc.Text, []byte("alpha\n")) {
 		t.Fatalf("restored = %+v", docs.puts)
 	}
@@ -336,9 +337,8 @@ func TestLocalFilesRenameAndRoles(t *testing.T) {
 		t.Fatalf("old %s new %s rows %#v", oldID, newID, rows)
 	}
 
-	os.WriteFile(filepath.Join(notes, "root.md"), []byte("r\n"), 0o644)
-	os.MkdirAll(filepath.Join(notes, "nest"), 0o755)
-	os.WriteFile(filepath.Join(notes, "nest", "inner.md"), []byte("i\n"), 0o644)
+	writeFileAt(t, filepath.Join(notes, "root.md"), "r\n", time.Time{})
+	writeFileAt(t, filepath.Join(notes, "nest", "inner.md"), "i\n", time.Time{})
 	star := notesSettings(LocalFilesRole{Role: "page", Match: "*"})
 	rows = syncFiles(t, k, star, docs)
 	got := rowsByPath(rows)
@@ -382,7 +382,9 @@ func TestLocalFilesStreams(t *testing.T) {
 		{Role: "outline", Match: "outline-*.md", Stream: "generated", Derived: true},
 		{Role: "notes", Match: "notes.md", Stream: "generated", Derived: true},
 	}}}}
-	os.MkdirAll(filepath.Join(base, "meetings"), 0o755)
+	if err := os.MkdirAll(filepath.Join(base, "meetings"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	raw, err := k.Prepare(Source{Settings: localJSON(t, shared)})
 	if err != nil {
 		t.Fatal(err)
@@ -422,7 +424,9 @@ func TestLocalFilesStreams(t *testing.T) {
 		feed("notes_calls", 1),
 		feed("notes", 1, LocalFilesRole{Role: "page", Match: "*", Stream: "calls_text"}),
 	}}, "notes_calls_text")
-	os.MkdirAll(filepath.Join(base, "notes_calls"), 0o755)
+	if err := os.MkdirAll(filepath.Join(base, "notes_calls"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func countName(names []string, name string) int {
@@ -804,7 +808,9 @@ func TestLocalFilesPrepare(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(base, "notes"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	os.MkdirAll(filepath.Join(base, "calls"), 0o755)
+	if err := os.MkdirAll(filepath.Join(base, "calls"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	k := filesKind(base, 1000, nil)
 	ok := func(raw string) {
 		t.Helper()
@@ -1326,11 +1332,11 @@ func TestLocalFilesReportRepeatSync(t *testing.T) {
 	}
 	k := filesKind(base, 1000, nil)
 	docs := &localDocs{}
-	ctx, buf := captureLocalLog(t)
+	ctx, _ := captureLocalLog(t)
 	if _, err := syncFilesLogged(t, ctx, k, notesSettings(), docs); err != nil {
 		t.Fatal(err)
 	}
-	ctx, buf = captureLocalLog(t)
+	ctx, buf := captureLocalLog(t)
 	rows, err := syncFilesLogged(t, ctx, k, notesSettings(), docs)
 	if err != nil {
 		t.Fatal(err)
@@ -1530,11 +1536,15 @@ func TestLocalFilesReportDryRunStops(t *testing.T) {
 		want  string
 	}{
 		{"empty without allow", 1000, func(t *testing.T, base string) LocalFilesSettings {
-			os.MkdirAll(filepath.Join(base, "notes"), 0o755)
+			if err := os.MkdirAll(filepath.Join(base, "notes"), 0o755); err != nil {
+				t.Fatal(err)
+			}
 			return notesSettings()
 		}, "feed notes: a sync would stop: feed notes has no files"},
 		{"empty allow without marker", 1000, func(t *testing.T, base string) LocalFilesSettings {
-			os.MkdirAll(filepath.Join(base, "notes"), 0o755)
+			if err := os.MkdirAll(filepath.Join(base, "notes"), 0o755); err != nil {
+				t.Fatal(err)
+			}
 			s := notesSettings()
 			s.AllowEmpty = true
 			return s

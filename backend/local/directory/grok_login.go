@@ -109,7 +109,7 @@ FROM foundry_local_agent_grok_logins WHERE id=? AND host_id=?`, up.ID, hostID))
 	if !l.ExpiresAt.After(time.Now()) || l.Status == agent.GrokLoginExpired || l.Status == agent.GrokLoginSignedIn || l.Status == agent.GrokLoginFailed {
 		return agent.GrokLogin{}, store.ErrNotFound
 	}
-	next := l.Status
+	var next string
 	switch {
 	case up.URL != "" || up.UserCode != "":
 		if l.Status != agent.GrokLoginPending && l.Status != agent.GrokLoginCode {
