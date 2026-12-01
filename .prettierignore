@@ -2,6 +2,11 @@
 .next-*
 node_modules
 pnpm-lock.yaml
+# Third-party packages installed by the finance evidence test suite.
+finance-evidence/.venv/
+finance-evidence/.mypy_cache/
+finance-evidence/.pytest_cache/
+
 playwright-report
 test-results
 contract/**/*.json

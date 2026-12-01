@@ -30,3 +30,5 @@ coverage
 
 # Operator's local source mounts (copy of compose.sources.example.yaml).
 local/compose.sources.yaml
+
+/finance-evidence/.venv/

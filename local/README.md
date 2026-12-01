@@ -280,6 +280,38 @@ all exported copies and add `--confirm` to remove them. Remove the matching
 Foundry connectors separately to take back what Foundry imported. The exporter
 does not schedule runs.
 
+## Finance evidence (off by default)
+
+From `finance-evidence/`, install with `uv sync --frozen`. The program runs only when invoked. Put this JSON in a private configuration file. Paths are relative to that file. For the supplied synthetic records, set `fixture_dir` to the checkout’s `plans/tasks/p1-fixtures/`. Use a dedicated output directory. Leave `workbook_dir` and `mapping_file` out for a mail-only scan.
+
+```json
+{
+  "output": "evidence",
+  "fixture_dir": "p1-fixtures",
+  "workbook_dir": "incoming",
+  "mapping_file": "mapping.json"
+}
+```
+
+A mapping matches workbook names and identifies the sheet, header row, and Excel columns. Fields include `vendor`, `invoice`, `po`, `reference`, `date`, `total`, `subtotal`, and `tax`. Specify the decimal separator and currency for text amounts. An optional `html_currency` supplies the corresponding mail setting. Multiple mappings matching the same input stop the run.
+
+```json
+[
+  {
+    "pattern": "example-*.xlsx",
+    "sheet": "Bills",
+    "header_row": 1,
+    "columns": { "A": "vendor", "B": "invoice", "C": "total" },
+    "separator": ".",
+    "currency": "USD"
+  }
+]
+```
+
+Run `uv run --frozen finance-evidence check --config /path/to/config.json` for an in-memory scan. Change `check` to `run` to keep workbook bytes, update the evidence database and publish a snapshot. Both commands print counts. For the PostgreSQL adapter, replace `fixture_dir` with `postgres_dsn_file` pointing to a private libpq connection string for P1A’s `analytics_reader`. Install the signed DuckDB `postgres` extension once for the same DuckDB version, platform and operating-system user using `uv run --frozen python -c "import duckdb; duckdb.sql('INSTALL postgres')"`. The program loads the installed extension and verifies the remote session’s role, read-only mode and repeatable-read isolation.
+
+Read `snapshots/current` and open its named DuckDB file read-only. Each amount in `invoice_observations` has the observed supplier and invoice, amount, currency, role, authorship and exact source reference for Claude’s Fusion check. `extractions.candidate_id IS NULL` identifies unassigned evidence. PDF sources carry their digest and archive-relative path. Keep the evidence directory (including the workbook copies), the Outlook archive database, and its PDF directory together when backing up and restoring citations. Sibyl owns its reviewed amounts and controls promotion to its ledger.
+
 ## Ports
 
 The site must stay on `http://localhost:3000` and the store on `http://localhost:8333`: the site refuses any other host, and documents upload to the address Foundry signs. To move them, edit `local/compose.yaml`:
