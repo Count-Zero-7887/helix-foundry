@@ -6,6 +6,11 @@ import type {
   WorkspaceRole as WfeRole,
 } from "../shared/wfe";
 import { ApiError, api } from "./api";
+import {
+  DEFAULT_GENERATION_TABLE_LIMIT,
+  GENERATION_TABLE_LIMIT_HEADER,
+  generationTableLimit,
+} from "../shared/ontology-limits";
 import { readStorage, writeStorage } from "./kit";
 import type { ShellUser, ShellWorkspace, WorkspaceRole } from "./ui";
 
@@ -17,10 +22,25 @@ const KEY = "foundry.workspace";
 
 export const whoamiQuery = {
   queryKey: ["whoami"],
-  queryFn: () =>
-    api<WhoamiResponse>("/v1/whoami", undefined, "GET", undefined, {
-      signIn: false,
-    }),
+  queryFn: async () => {
+    let maxGenerationTables = DEFAULT_GENERATION_TABLE_LIMIT;
+    const me = await api<WhoamiResponse>(
+      "/v1/whoami",
+      undefined,
+      "GET",
+      undefined,
+      {
+        signIn: false,
+        onResponseHeaders: (headers) => {
+          // Only the local proxy sets this header. The hosted proxy strips it.
+          const value = headers.get(GENERATION_TABLE_LIMIT_HEADER);
+          if (value !== null)
+            maxGenerationTables = generationTableLimit(true, value);
+        },
+      },
+    );
+    return { ...me, maxGenerationTables };
+  },
   retry: false,
 } as const;
 // Every page of them: the WFE answers at most 200 a page, newest first.

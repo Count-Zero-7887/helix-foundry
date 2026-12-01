@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WhoamiResponse } from "@/shared/wfe";
+import { GENERATION_TABLE_LIMIT_HEADER } from "@/shared/ontology-limits";
 import {
   createWorkspace,
   shellUser,
   shellWorkspaces,
   slugify,
+  whoamiQuery,
   workspacesQuery,
 } from "@/web/workspaces";
 
@@ -95,6 +97,25 @@ describe("workspaces", () => {
       "e@x.test",
     );
   });
+
+  it.each([
+    ["200", 200],
+    ["0", 0],
+    [null, 50],
+  ] as const)(
+    "reads the runtime generation cap %s with the signed-in user",
+    async (value, expected) => {
+      const headers = new Headers();
+      if (value !== null) headers.set(GENERATION_TABLE_LIMIT_HEADER, value);
+      const fetch = vi.fn(async () => Response.json(me, { headers }));
+      vi.stubGlobal("fetch", fetch);
+      expect(await whoamiQuery.queryFn()).toEqual({
+        ...me,
+        maxGenerationTables: expected,
+      });
+      expect(fetch).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("reads every page of the user's workspaces", async () => {
     const urls: string[] = [];

@@ -1,6 +1,9 @@
 /** The default for foundry.ontology.max_tables in the Go API. */
 export const DEFAULT_GENERATION_TABLE_LIMIT = 50;
 
+/** Set by the local site's authenticated whoami proxy, outside the static app shell. */
+export const GENERATION_TABLE_LIMIT_HEADER = "x-foundry-generation-table-limit";
+
 /** A nonpositive configured limit disables the cap, as in GenerateOntology. */
 export function generationTableLimit(local: boolean, setting?: string): number {
   if (!local || setting === undefined) return DEFAULT_GENERATION_TABLE_LIMIT;
