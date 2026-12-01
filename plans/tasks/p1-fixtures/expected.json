@@ -1,0 +1,57 @@
+{
+  "rendered": {
+    "m1 first revision": "Authored text:\nHéllo — invoice 1001 is below.\nInvoice # | Vendor | Amount\n1001 | Made-Up Vendor LLC | 4,500.00 USD\nSubtotal | Tax\n4,200.00 USD | 300.00 USD\n\nQuoted text, not written by the sender:\nEarlier: invoice 0999 was 3,100.00 USD.\n"
+  },
+  "locators": {
+    "m1 first revision": [
+      {
+        "locator": {
+          "table": 0,
+          "row": 1,
+          "column": 2
+        },
+        "text": "4,500.00 USD",
+        "role": "total"
+      },
+      {
+        "locator": {
+          "table": 1,
+          "row": 1,
+          "column": 0
+        },
+        "text": "4,200.00 USD",
+        "role": "subtotal"
+      },
+      {
+        "locator": {
+          "table": 1,
+          "row": 1,
+          "column": 1
+        },
+        "text": "300.00 USD",
+        "role": "tax"
+      }
+    ]
+  },
+  "extraction_id_example": {
+    "reference": {
+      "kind": "mail_body",
+      "message_key": "m.e5acbe5e3ef05fddab43e4a5e5b54e777b3c2099327ec50c96deb0123b1eb199",
+      "body_revision": "74ef22d51e49a1775662e392e5259ac557562ad5e9f74d0cb516c6d3049e2346",
+      "content_type": "html",
+      "locator": {
+        "table": 0,
+        "row": 1,
+        "column": 2
+      }
+    },
+    "field": "amount",
+    "extraction_version": "p1b-html-1",
+    "extraction_id": "4ca520cb541dab3a062cadb243960bf8907d9dbd7e5fc95da7520fbfd033bdc0"
+  },
+  "pdf": {
+    "file": "invoice-1001.pdf",
+    "file_sha256": "815077abd1ae1b4ad8eaf343816f44836e0db604c8badf798584fabe28d41c10",
+    "size": 614
+  }
+}
