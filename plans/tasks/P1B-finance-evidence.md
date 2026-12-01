@@ -45,7 +45,7 @@ finance-excel/ (filled by hand)      ─┼─► finance-evidence ──► evi
 A candidate is one invoice: a normalised vendor and a normalised invoice number, both required.
 
 - **Normalisation:** Unicode NFKC, case-folded, every character that is not a letter or digit removed. `Made-Up Vendor LLC` and `made up vendor, llc` are the same vendor. Leading zeros are kept: `0999` and `999` are different invoices.
-- **Linking.** An extraction belongs to a candidate when its own row (an HTML table row or a workbook row) gives both identifiers. A message body whose candidate tables name exactly one candidate links all its amount extractions to it; one naming several links none, and each is `unassigned`. An extraction with only one identifier is `unassigned`. Nothing is guessed.
+- **Linking.** A row with its own supplier and invoice number links to that invoice, even when the same body quotes another invoice. Keep its authored or quoted attribution. Rows without both identifiers may inherit one unambiguous invoice from the enclosing identified table in the same attribution part. A missing identifier in an otherwise unidentified row stays unassigned. When an amount has several possible invoices, keep the amount and its citation unassigned. Quoted identifiers cannot supply an authored row’s missing identity.
 - **PDFs.** A PDF source is linked to a candidate through its message, only when every body observation of that message names the same one candidate. If its body observations disagree (a message first naming invoice `1001`, then corrected to `1002`), the PDF stays a citable source, unassigned: nothing in the archive says which revision it came with, and a matching invoice elsewhere is not such evidence. The link is of kind `same_message` and carries no amount.
 - **Disagreement.** Only `authored` amounts are compared, and only with the same role and the same known currency. `quoted` and `uncertain` amounts are kept and linked, each with its citation, and never make a candidate `changed`. Two `total` amounts in one currency that differ make the candidate `changed`; a subtotal and a tax never conflict with a total. An `unknown` currency is never compared. Every figure stays, each tracing to its bytes. This database never says which is right.
 
@@ -78,7 +78,7 @@ At the end of each successful run:
 4. Switch `snapshots/current`, a one-line text file naming the snapshot, by writing a temporary file and renaming it over the old.
 5. Only then remove snapshots beyond the newest 14.
 
-Readers read `current`, then open that file read-only, never the live file. A snapshot names workbook copies by path relative to the evidence folder, so restoring the evidence folder (`evidence.duckdb`, `snapshots/`, `workbooks/`) restores every citation.
+Readers read `current`, then open that file read-only, never the live file. A snapshot names workbook copies by path relative to the evidence folder, so restoring the evidence folder (`evidence.duckdb`, `snapshots/`, `workbooks/`) restores its workbook citations. Restoring mail and PDF citations also requires the archive database and PDF directory.
 
 ## Running it
 
@@ -105,10 +105,10 @@ Mail:
 3. `m1`'s correction: a new body observation with new extractions; the first observation's extractions still resolve to their exact bytes.
 4. Fixture `m3`: its `text` and `html` observations are two sources with one `body_revision`, each reference carrying its own `content_type`.
 5. `m2`'s PDF: a source `unextracted`, linked to the candidate as `same_message`, with no amount.
-6. A body naming two invoices: its amounts `unassigned`, its PDF linked to neither.
+6. A body names two invoices and an amount outside either identified row or table. That ambiguous amount is unassigned and the PDF links to neither. An explicitly identified invoice row still belongs to its own invoice.
 7. A row with a vendor and no invoice number: `unassigned`.
-8. A reply whose own table gives invoice `1001` a total of `4,900.00 USD` and whose quoted earlier message has a table giving `4,500.00 USD`: the first `authored`, the second `quoted`, each with its citation; the candidate is not `changed` by the quoted figure; both rows appear in `invoice_observations` with their attribution.
-9. A message whose first body names invoice `1001` and whose corrected body names `1002`, with a PDF saved after the correction: the PDF is a citable source, unassigned, linked to neither candidate.
+8. A reply whose own table gives invoice `1001` a total of `4,900.00 USD` and whose quoted earlier message has a table giving `4,500.00 USD`: the first `authored`, the second `quoted`, each with its citation; the candidate is not `changed` by the quoted figure; both rows appear in `invoice_observations` with their attribution. Repeat with an authored row explicitly identifying the supplier and invoice 1001 and a quoted row explicitly identifying the supplier and invoice 0999. Both amounts must reach `invoice_observations` under their own invoice, attribution and citation.
+9. A message whose first body names invoice `1001` and whose corrected body names `1002`, with a PDF saved after the correction: the PDF is a citable source, unassigned, linked to neither candidate. Also save the PDF before the correction: the current snapshot drops its inferred invoice link after the correction, the PDF citation survives and the prior immutable snapshot retains its original contents.
 
 Workbooks:
 
