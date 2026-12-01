@@ -1,6 +1,6 @@
 # P1A. Finance mail archive, in PostgreSQL
 
-**Status:** revised once after review, and waiting for a look at the revision. Not ready to start. **Size:** large. **Targets:** `release-0.1`. **Order:** parallel with P1B. Both follow `plans/tasks/P1-shared-keys.md` and use `plans/tasks/p1-fixtures/`, which are part of this brief.
+**Status:** revised twice after review, and waiting for a look at the second revision. Not ready to start. **Size:** large. **Targets:** `release-0.1`. **Order:** parallel with P1B. Both follow `plans/tasks/P1-shared-keys.md` and use `plans/tasks/p1-fixtures/`, which are part of this brief.
 
 ## Why
 
@@ -32,7 +32,7 @@ The owner runs two n8n workflows that call Microsoft Graph with a saved delegate
 
 **The client.** Every read-gateway request sends `Prefer: IdType="ImmutableId"`. Redirects are refused, never followed. Every request goes to the configured gateway address and nowhere else.
 
-**Continuations.** A Graph answer can hold `@odata.nextLink` or `@odata.deltaLink`, a full Graph address. The client takes its path and query, checks that the host is `graph.microsoft.com`, that the path is `/v1.0/` followed by the path it asked for, so a continuation of one folder's delta can never name another folder, and sends them through the read gateway unchanged. Anything else is a malformed answer. A link already followed in this run is a failure.
+**Continuations.** A Graph answer can hold `@odata.nextLink`, `@odata.deltaLink` or `attachments@odata.nextLink`, a full Graph address. Each is bound to the collection it continues: a folder's delta link and next link to `/me/mailFolders/{that folder}/messages/delta`; an attachment list's to `/me/messages/{that message}/attachments`. The client checks that the host is `graph.microsoft.com` and that the path is `/v1.0` followed by exactly that collection's path, then sends the path and the link's query, kept opaque and unchanged, through the read gateway. A link to another folder, another message, or anything else is a malformed answer. A link already followed in this run is a failure.
 
 ## The mailbox
 
@@ -62,13 +62,13 @@ A settings file, named with `--config`, unknown fields refused:
 - `folders`: well-known names (`inbox`, `sentitems`, `archive`) or display names of folders directly under the mailbox root. Each resolves to one folder id; zero or several matches stop the run.
 - `since`: a UTC date; mail received before it is not this archive's.
 - **Rule order.** Drafts are skipped. Then **protected** rules: a match makes the message ineligible, whatever else matches. Then **include** rules: any match makes it eligible. Everything else is ineligible. Matching is case-insensitive; a `senders` entry starting with `@` matches a domain suffix, others the whole address.
-- **Two checks.** Listings carry only `id,from,subject,receivedDateTime,isDraft,hasAttachments,parentFolderId`, and the rules classify on that. The detail request for an eligible id must return the same immutable id, and the rules are applied again to the detail's own `from`, `subject` and folder before anything is saved: a message that became protected or moved out between listing and detail is not saved. A detail that answers 404 is recorded as an observation gap for that id, not an error.
+- **Two checks.** Listings carry only `id,from,subject,receivedDateTime,isDraft,hasAttachments,parentFolderId`, and the rules classify on that. The detail request for an eligible id must return the same immutable id, and the rules are applied again to the detail's own `isDraft`, `from`, `subject` and folder before anything is saved: a message that became protected or moved out between listing and detail is not saved. A detail that answers 404 is recorded as an observation gap for that id, not an error.
 - An ineligible message leaves no body, no attachment and no projected row. Only its id and the time it was classified are kept.
 - `pdfs`: `eligible` fetches every non-inline attachment of a saved message whose content type is `application/pdf` or whose name ends in `.pdf`; `none` fetches none. Every attachment is recorded as metadata.
 - `enabled`: off by default, as in `bee-export`; off starts nothing and changes nothing.
 
-**Settings that change.** Every change is a row in `coverage_changes`.
-- A narrower rule (a new protected entry, a removed include entry, a later `since`, a removed folder): messages it now excludes leave `foundry_mail` at once. Their archive records stay, marked `restricted` with the time and the change. They are never deleted by this.
+**Settings that change.** Helix is the owner's personal archive, and the owner is its only user. Every settings change is a row in `coverage_changes`.
+- A narrower rule (a new protected entry, a removed include entry, a later `since`, a removed folder) controls **future collection only**: from then on, a newly excluded message is not saved. Mail already captured stays as it is, in the archive and in `foundry_mail`, searchable and citable, with its PDFs. Removing captured mail is a separate, explicit operation by the owner, not part of this task.
 - A wider rule (a removed protected entry, a new include entry, an earlier `since`, a new folder): every affected folder rebuilds its baseline, so older messages Graph would send no new event for are classified again.
 
 The real settings, with real addresses, live only on the owner's machine. This repository holds the example above, with made-up values.
@@ -81,7 +81,7 @@ The real settings, with real addresses, live only on the owner's machine. This r
 
 **Work items.** Detail requests, attachment lists and PDF fetches run from the work queue, not from the page: oldest first, until the run's fetch budget is spent. A work item is done once, and marked done in the same transaction as what it saved. After any crash or budget stop, the next run finishes the queue before reading new pages. A run whose queue is not empty ends `partial`.
 
-**The detail request.** `GET /me/messages/{id}` with `$select=id,internetMessageId,conversationId,subject,from,toRecipients,ccRecipients,sentDateTime,receivedDateTime,lastModifiedDateTime,body,uniqueBody,hasAttachments,webLink,parentFolderId` and `$expand=attachments($select=id,name,contentType,size,isInline)`. If the answer holds `attachments@odata.nextLink`, the rest of the list is read from `/me/messages/{id}/attachments` with the same `$select`, following continuations, before the attachment inventory counts as complete.
+**The detail request.** `GET /me/messages/{id}` with `$select=id,internetMessageId,conversationId,subject,from,toRecipients,ccRecipients,sentDateTime,receivedDateTime,lastModifiedDateTime,isDraft,body,uniqueBody,hasAttachments,webLink,parentFolderId` and `$expand=attachments($select=id,name,contentType,size,isInline)`. If the answer holds `attachments@odata.nextLink`, the rest of the list is read from `/me/messages/{id}/attachments` with the same `$select`, following continuations, before the attachment inventory counts as complete.
 
 **Removals.** A delta answer can mark an id `@removed`. Graph uses the same mark for a deletion and a move out of that folder, so it is recorded only as "no longer in this folder".
 
@@ -102,7 +102,7 @@ PostgreSQL 17. One schema, `archive`. Numbered SQL files in `mail-archive/sql/`,
 
 | Table | One row per | Holds |
 |---|---|---|
-| `messages` | message | `message_key` (primary key), account key, immutable id, internet message id, conversation id, `subject`, `sender`, recipients, sent time, `received_at`, modified time, `status`, first and last seen, absence first observed, `restricted` and when, current body observation |
+| `messages` | message | `message_key` (primary key), account key, immutable id, internet message id, conversation id, `subject`, `sender`, recipients, sent time, `received_at`, modified time, `status`, first and last seen, absence first observed, current body observation |
 | `bodies` | body observation | `message_key`, `body_revision`, `content_type` (key together), `body` exactly as received, `unique_body` when given, first seen |
 | `memberships` | message and folder | the last complete-round observation in that folder, and staged ones |
 | `attachments` | attachment | `attachment_key` (primary key), `message_key`, `name`, `content_type`, size, inline flag, `file_state` (`saved`, `pending`, `too_large`, `refused`, `failed`, `skipped`), `file_sha256` and `file_path` when saved |
@@ -113,7 +113,7 @@ PostgreSQL 17. One schema, `archive`. Numbered SQL files in `mail-archive/sql/`,
 | `status_changes` | transition | message, from, to, observed time, round |
 | `scans` | run | start, end, outcome, counts |
 | `coverage_changes` | settings change | time, what changed |
-| `foundry_mail` | eligible, unrestricted message | the projection Foundry reads, below |
+| `foundry_mail` | captured message | the projection Foundry reads, below |
 
 **`foundry_mail`**, a base table (Foundry's `postgres` kind discovers base tables only): `message_key` (primary key), subject, sender, received time, folders as text, `status`, last seen, absence first observed, `body_revision`, the plain-text rendering, PDF names with their `file_sha256` as text, and `updated_at`, which advances whenever any of these change, status-only changes included. Nothing else: no raw HTML, gateway address, delta link or work state.
 
@@ -124,7 +124,7 @@ PostgreSQL 17. One schema, `archive`. Numbered SQL files in `mail-archive/sql/`,
 Without a model, deterministic, the same text every time for the same body observation. Fixture `m1`'s expected rendering is in `p1-fixtures/expected.json`, byte for byte.
 
 - **HTML.** Block elements end lines. Tables render row by row, cells joined with ` | `; a row whose cells are all empty is not written; a table nested in a cell renders after the row that holds it. Links keep their text and address in brackets. Scripts, styles and comments are dropped. Whitespace runs collapse.
-- **Three parts, each under its own label.** `Authored text:` for the rest. `Quoted text, not written by the sender:` for `<blockquote>`, and for an element whose `id` is `divRplyFwdMsg` or whose `class` includes `gmail_quote` together with everything after it. In a text body, lines beginning `>` are quoted, and everything from a line `-----Original Message-----`, or a `From:` line directly followed by a `Sent:` line, goes under `Uncertain text, which may be an earlier message:`. An empty part and its label are left out. Each part is its label line, then its lines, every line ending in a newline; parts are separated by one empty line.
+- **Three parts, each under its own label,** split as `P1-shared-keys.md` defines: `Authored text:`, `Quoted text, not written by the sender:`, and `Uncertain text, which may be an earlier message:`. An empty part and its label are left out. Each part is its label line, then its lines, every line ending in a newline; parts are separated by one empty line.
 
 ## PDFs
 
@@ -173,8 +173,8 @@ Collection:
 
 4. Rule order: a protected sender with "invoice" in the subject, an included sender, a message matching nothing, a draft. Only the included one gets a body, attachments and a `foundry_mail` row. For the protected one: no detail request, no attachment, only its classification row.
 5. Metadata first: listings carry exactly the listing `$select`; detail requests are made only for eligible ids.
-6. Between listing and detail: a message that became protected, one moved to an uncollected folder, and one that answers 404. The first two save nothing; the third records an observation gap. None stops the run.
-7. A narrower rule: a message already archived is removed from `foundry_mail` and marked `restricted`; its `messages`, `bodies` and files are unchanged.
+6. Between listing and detail: a message that became protected, one that became a draft, one moved to an uncollected folder, and one that answers 404. The first three save nothing; the fourth records an observation gap. None stops the run.
+7. A narrower rule: message A from a sender is captured with its PDF; the sender is then protected; sync and restart. A is unchanged in `messages`, `bodies`, files and `foundry_mail`, and its citations still open. A new message from that sender is classified ineligible: no body, PDF or projected row. The change is one `coverage_changes` row.
 8. A wider rule: an earlier `since` rebuilds the baselines and archives an older message that no delta event mentioned.
 
 Reading and recovery:
@@ -182,7 +182,7 @@ Reading and recovery:
 9. Baseline then delta: a folder's first run pages to its delta link; the next run starts from it.
 10. A page with three eligible messages and a fetch budget of one: three runs, each message's detail fetched exactly once, no message lost, every run before the last `partial`.
 11. A crash after a page's transaction and before the next request, and one in the middle of a work item: the next run ends with content, history, work states and `foundry_mail.updated_at` values equal to a run that never crashed. Run records and checkpoints may differ.
-12. Continuations: three pages through `@odata.nextLink`; a link at another host, at another folder's path, or followed twice is refused; a redirect from the stand-in is refused.
+12. Continuations: three pages through `@odata.nextLink`; a valid `attachments@odata.nextLink` for the same message, followed; a link at another host, at another folder's path, at another message's attachments, or followed twice, refused; a redirect from the stand-in refused.
 13. An expired delta: the folder rebuilds its baseline and no status changes until a round completes.
 14. An edit: the same message with a new body adds a `bodies` row; `messages` points to the new observation; the old one still reads back exactly. Fixture `m1` and its correction.
 15. Fixture `m3`: the same characters as `text` then as `html` are two body observations with one `body_revision`.
@@ -204,7 +204,7 @@ PDFs:
 
 The projection, rendering and privacy:
 
-25. `foundry_mail` holds exactly its listed columns, one row per eligible, unrestricted message; `updated_at` advances on a status-only change.
+25. `foundry_mail` holds exactly its listed columns, one row per captured message; `updated_at` advances on a status-only change.
 26. Rendering: fixture `m1` gives exactly `expected.json`'s text, twice; a text body with `>` lines and an `Original Message` block gives the three labelled parts.
 27. Distinctive made-up subjects, addresses, bodies, file names and gateway paths appear in no log line, error or printed output, and no gateway path in any table.
 28. Every recorded read-gateway request is a `GET` with `cred` `outlook` and the `Prefer` header, to `/me` or under `/me/messages` or `/me/mailFolders`. Every file-gateway request is an attachment `$value` path.
@@ -212,7 +212,7 @@ The projection, rendering and privacy:
 
 Volume:
 
-30. A made-up week of 3,000 messages over two folders, 20% eligible, 30% of those with one PDF, plus a burst of 500 in one hour and one injected retry. Report the time, requests made and rows written, and that a second run writes nothing. This measures; it does not fail on a number.
+30. A made-up week of 3,000 messages over two folders, 20% eligible, 30% of those with one PDF, plus a burst of 500 in one hour and one injected retry. Report the time, requests made and rows written. Then an unchanged second pass: zero changes to `messages`, `bodies`, `attachments`, `files`, `work` and `foundry_mail`; only `scans` and delta links may change. The timings measure and do not fail on a number; the second pass's zero changes are required.
 
 ## Gates
 
@@ -224,7 +224,7 @@ Run `pnpm lint` last, after your final edit.
 ## Still to be checked by the reviewer
 
 - the suite on PostgreSQL 17, with separate roles: `foundry_reader` refused every table but `foundry_mail`, `analytics_reader` refused `work`, `folder_state` and `classifications`, and concurrent sessions
-- the P1B reader on synthetic data in this database, once both tasks exist
+- the P1B reader on synthetic data in this database, once both tasks exist, including two different messages with byte-identical bodies and a PDF that becomes `saved` between two of P1B's scans
 - with the owner's leave, from the archiver's own container: DNS and certificate trust to both gateways, the delegated account behind each (the same mailbox), `IdType="ImmutableId"` through the read gateway, an immutable id through the file gateway, `$expand` of attachments, the delta's paging and `@removed` marks, and call times; printing results only, no content
 - on a stack built from this branch, with made-up mail: Foundry's `postgres` kind discovers `foundry_mail` as `foundry_reader`, imports it and follows `updated_at`; Foundry's user `65532` reads the PDFs through the mount
 - **the citation proof:** load fixtures `m1` and `m2`, which share a subject and differ in amount, ask for one amount, and follow the citation through the normal authorized path to the exact message, body observation and status. Correct `m1`, then follow the first answer's citation again: it must reach the original body observation. Repeat after a move, a restart and a refreshed load. If the exact message cannot be reached, record capture as passed and exact retrieval as pending; the follow-up is a keyed archive lookup or a small document projection, a task of its own
@@ -245,7 +245,7 @@ Revised on 2026-12-01 after review:
 
 - The account check was forbidden by the request test. `GET /me` is now the first request, binds the archive before any folder, and stops a changed sign-in after one request.
 - A message is re-checked against the rules on its detail answer before anything is saved; a 404 is an observation gap.
-- Narrower settings take messages out of `foundry_mail` and mark them `restricted` without deleting; wider ones rebuild baselines.
+- Wider settings rebuild baselines.
 - A page now commits its work items with its link, and the queue, not the page, spends the fetch budget, so a one-fetch budget loses nothing.
 - Status comes only from complete rounds across all collected folders.
 - Continuations are checked for host, path and folder; redirects refused.
@@ -254,3 +254,11 @@ Revised on 2026-12-01 after review:
 - The shared contract now pins the reader's queries, columns and types, and literal fixtures replace prose.
 - The citation proof follows the original answer after a correction.
 - Tests: 30, up from 23.
+
+Revised again on 2026-12-01 after the second review:
+
+- The owner is Helix's only user, and it is his personal archive: a narrower rule now controls future collection only, and captured mail stays searchable and citable. Test 7 says so.
+- Continuations are bound to the collection they continue, so an attachment list's own continuation is followed and another message's is refused. Test 12.
+- `isDraft` is in the detail request, so the second check applies the draft rule. Test 6.
+- An unchanged second pass must change nothing but run records and delta links. Test 30.
+- The quoted and authored split moved into `P1-shared-keys.md`, so P1B attributes figures by the same rule.
