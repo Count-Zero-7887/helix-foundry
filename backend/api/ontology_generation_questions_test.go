@@ -70,6 +70,21 @@ func TestOntologyGenerationQuestionRPCs(t *testing.T) {
 		return resp.GetGeneration(), err
 	}
 
+	t.Run("subscription draft waits for an owner without a deadline", func(t *testing.T) {
+		s, store := waiting(t)
+		store.generations[0].Input.DraftRuntime = "codex"
+		draft := ontologyGenerationToProto(store.generations[0], true, 7*24*time.Hour)
+		if draft.GetAnswersDueAt() != nil || draft.GetDraftRuntime() != "codex" {
+			t.Fatalf("subscription draft: %+v", draft)
+		}
+		s.deps.Cfg.Foundry.Agent.Enabled = true
+		s.deps.AgentHosts = newAgentHosts()
+		_, err := s.AnswerOntologyGeneration(personCtx, &foundryv1.AnswerOntologyGenerationRequest{WorkspaceId: "ws-1", OntologyId: "ont-1", Id: "gen-1", Round: 1, UseDefaults: true})
+		if status.Code(err) != codes.PermissionDenied || store.generations[0].Status != foundrymodel.OntologyGenerationNeedsInput {
+			t.Fatalf("non-owner answer = %v, state = %s", err, store.generations[0].Status)
+		}
+	})
+
 	// The questions show as the agent wrote them, with when Helix answers
 	// them itself; the session state never leaves.
 	t.Run("shows the questions a generation waits on", func(t *testing.T) {

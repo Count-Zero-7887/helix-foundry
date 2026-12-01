@@ -7417,6 +7417,10 @@
         "loadWhenReady": {
           "type": "boolean",
           "description": "Once the draft is stored, while the ontology still has no current\nversion, make it current and load it, as set-current then create-load\nwould, and email the requester when that load ends; for an ontology's\nfirst draft. The caller must be able to write the ontology's database,\nas create-load needs (PERMISSION_DENIED otherwise); an ontology that\nalready has a current version is FAILED_PRECONDITION, and a sample\nINVALID_ARGUMENT. A draft a load would refuse, or one drafted once the\nworkspace's month of loads is spent, waits for review as without it,\nand the email says so; so does a draft that fails."
+        },
+        "draftRuntime": {
+          "type": "string",
+          "description": "Empty uses the workspace draft provider. \"codex\" sends this draft's inputs\nto the local owner's paired ChatGPT subscription. Requires explicit source\nchoices, the owner's Codex consent, and a draft-capable online helper."
         }
       }
     },
@@ -9793,6 +9797,10 @@
         "grokLogin": {
           "$ref": "#/definitions/v1FoundryAgentGrokLogin",
           "description": "A device sign-in in progress for this workspace, while it hasn't expired."
+        },
+        "codexDraftAvailable": {
+          "type": "boolean",
+          "description": "An online paired helper can currently draft ontologies on this owner's ChatGPT plan."
         }
       },
       "description": "FoundryAgentRuntime is where a local install's Assistant runs a\nworkspace's new threads, and the helpers that can run them."
@@ -14742,12 +14750,16 @@
         "answersDueAt": {
           "type": "string",
           "format": "date-time",
-          "description": "While status is needs_input: when Helix answers every question with the\nagent's default and carries on (foundry.ontology.answer_days after\nasked_at)."
+          "description": "For workspace-provider drafts while status is needs_input: when Helix answers every question with the\nagent's default and carries on (foundry.ontology.answer_days after\nasked_at)."
         },
         "questionRound": {
           "type": "integer",
           "format": "int32",
           "description": "Which round of questions questions are, from 1 (0 without questions):\neach answer lets the agent ask again. AnswerOntologyGeneration names it."
+        },
+        "draftRuntime": {
+          "type": "string",
+          "description": "The runtime explicitly chosen for this draft. Empty uses the workspace provider."
         }
       },
       "description": "OntologyGeneration is one request to draft a version of an ontology."

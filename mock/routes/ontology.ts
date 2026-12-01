@@ -106,6 +106,7 @@ import {
 // worker does.
 
 import { aiModel, aiRefusal, draftFailure } from "./ai";
+import { codexDraftRefusal } from "./agent-hosts";
 import { currentLoadVersionId, liveJob, queueLoad } from "./loads";
 import { comparableSchema, reviseDefinition } from "./ontology-revise";
 import { checkAnswers, type CheckedAnswer } from "../agent-questions";
@@ -611,6 +612,7 @@ function advance(g: StoredGeneration) {
   if (
     plan &&
     g.status === "ONTOLOGY_GENERATION_STATUS_NEEDS_INPUT" &&
+    g.draftRuntime !== "codex" &&
     Date.now() >= Date.parse(answersDue(g))
   ) {
     // Every question is left to the agent: nothing to refuse.
@@ -805,7 +807,11 @@ function advance(g: StoredGeneration) {
     status: "ONTOLOGY_GENERATION_STATUS_SUCCEEDED",
     error: "",
     resultVersionId: version.id,
-    model: g.sample ? "" : aiModel(g.workspaceId!, "draft") || MODEL,
+    model: g.sample
+      ? ""
+      : g.draftRuntime === "codex"
+        ? "mock-codex"
+        : aiModel(g.workspaceId!, "draft") || MODEL,
     finishedAt,
   });
   // As the WFE's worker: a first draft asked to load (loadWhenReady) is made
@@ -891,13 +897,15 @@ const generationOut = (
   questionRound: g.questionRound || 0,
   askedAt: g.askedAt || null,
   answersDueAt:
-    g.status === "ONTOLOGY_GENERATION_STATUS_NEEDS_INPUT"
+    g.status === "ONTOLOGY_GENERATION_STATUS_NEEDS_INPUT" &&
+    g.draftRuntime !== "codex"
       ? answersDue(g)
       : null,
   documentSetIds: [...(g.documentSetIds || [])],
   documents: (g.documents || []).map((d) => ({ ...d })),
   sample: g.sample || "",
   loadWhenReady: !!g.loadWhenReady,
+  ...(g.draftRuntime && { draftRuntime: g.draftRuntime }),
   revision: g.revision
     ? {
         parentVersionId: g.revision.parentVersionId || "",
@@ -1113,9 +1121,21 @@ export const ontologyRoutes: MockRoute[] = [
       const scope = ontologyOf(req, true);
       if (!isScope(scope)) return scope;
       const { m, o } = scope;
-      const unset = aiRefusal(m.workspaceId);
-      if (unset) return unset;
       const body = (req.body || {}) as Partial<GenerateOntologyRequest>;
+      if (
+        body.draftRuntime &&
+        (body.draftRuntime !== "codex" ||
+          body.sample ||
+          (!body.connectorIds?.length && !body.noConnectors))
+      )
+        return fail(
+          "INVALID_ARGUMENT",
+          "Choose codex and explicit sources for a non-sample draft.",
+        );
+      const unset = body.draftRuntime
+        ? codexDraftRefusal(m.workspaceId, req.principal.user.id)
+        : aiRefusal(m.workspaceId);
+      if (unset) return unset;
       const goal = (body.goal || "").trim(),
         wanted = body.connectorIds || [],
         none = body.noConnectors === true;
@@ -1289,6 +1309,7 @@ export const ontologyRoutes: MockRoute[] = [
         ...(goal ? { goal, title: draftTitle(goal) } : {}),
         ...(sample ? { sample, title: ACME_TITLE } : {}),
         ...(body.loadWhenReady ? { loadWhenReady: true } : {}),
+        ...(body.draftRuntime && { draftRuntime: body.draftRuntime }),
         tables,
         documentSetIds,
         documents,
@@ -1365,7 +1386,10 @@ export const ontologyRoutes: MockRoute[] = [
         body.useDefaults === true,
       );
       if (typeof answers === "string") return fail("INVALID_ARGUMENT", answers);
-      const unset = aiRefusal(scope.m.workspaceId);
+      const unset =
+        g.draftRuntime === "codex"
+          ? codexDraftRefusal(scope.m.workspaceId, req.principal.user.id)
+          : aiRefusal(scope.m.workspaceId);
       if (unset) return unset;
       resume(g, answers);
       return ok({

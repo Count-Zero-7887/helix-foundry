@@ -121,6 +121,8 @@ type Generator struct {
 	Agent     agent
 	// AI resolves, every attempt, the models and key the turn runs on.
 	AI drafter
+	// Subscription is supplied only by a local install with a paired helper.
+	Subscription *SubscriptionDrafts
 	// WorkDir is the agent's files root. Snapshots are decompressed into
 	// WorkDir/GenerationCache, one file per snapshot key.
 	WorkDir string
@@ -245,9 +247,12 @@ func (g *Generator) Run(ctx context.Context, gen *model.OntologyGeneration) (ont
 	if err != nil {
 		return result, &ontologygen.Failure{Message: "could not read the synced data; Helix will retry", Err: fmt.Errorf("load workspace: %w", err)}
 	}
-	draft, err := g.AI.Draft(ctx, gen.WorkspaceID, info.GetProviders())
+	draft, release, err := g.resolveDraft(ctx, gen, info)
 	if err != nil {
 		return result, err
+	}
+	if release != nil {
+		defer release()
 	}
 	result.Model, result.ModelProvider = draft.Models.Draft.Name, string(draft.Models.Endpoint.Provider.Kind())
 	files, _, err := ResolveDocumentTables(ctx, g.DB, gen.WorkspaceID, gen.Input.Documents, gen.Input.DocumentSetIDs)

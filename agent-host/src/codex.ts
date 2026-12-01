@@ -130,7 +130,24 @@ export function unheld(config?: unknown, thread?: unknown): string[] {
   const keys =
     config === undefined
       ? []
-      : LOCKED.filter(([k, v]) => at(config, k) !== v).map(([k]) => k);
+      : LOCKED.filter(([key, expected]) => {
+          const actual = at(config, key);
+          if (
+            key === "features.multi_agent_v2" &&
+            expected === false &&
+            actual !== null &&
+            typeof actual === "object" &&
+            !Array.isArray(actual)
+          ) {
+            // Codex can return this disabled switch as a one-field feature table.
+            return (
+              Object.keys(actual).length !== 1 ||
+              !Object.hasOwn(actual, "enabled") ||
+              (actual as { enabled?: unknown }).enabled !== false
+            );
+          }
+          return actual !== expected;
+        }).map(([key]) => key);
   if (thread === undefined) return keys;
   return [
     ...keys,
@@ -238,13 +255,29 @@ export class AppServer {
   /** The end of what Codex wrote to stderr: its words when it fails to start. */
   stderr = "";
 
+  private readonly inferenceOnly: boolean;
   constructor(
     codex: string,
     args: string[],
     cwd: string,
     env: Record<string, string>,
+    inferenceOnly = false,
   ) {
-    this.child = spawn(codex, ["app-server", ...args], {
+    this.inferenceOnly = inferenceOnly;
+    // The CLI always reads the global AGENTS.md even when project_doc_max_bytes
+    // is zero. Its login stays in its usual location. This child alone cannot
+    // open personal instruction/skill files. The runner also checks the
+    // thread's instructionSources before sending anything to the model.
+    const guard = inferenceOnly && process.platform === "darwin";
+    const profile =
+      '(version 1)(allow default)(deny file-read* (regex #"/(AGENTS(\\.override)?|SKILL)\\.md$"))';
+    const command = guard ? "/usr/bin/sandbox-exec" : codex;
+    const argv = [
+      ...(guard ? ["-p", profile, codex] : []),
+      "app-server",
+      ...args,
+    ];
+    this.child = spawn(command, argv, {
       cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],
@@ -254,8 +287,16 @@ export class AppServer {
       this.stderr = (this.stderr + d).slice(-STDERR_KEPT);
     });
     let buf = "";
+    let receivedBytes = 0;
     this.child.stdout!.setEncoding("utf8");
     this.child.stdout!.on("data", (d: string) => {
+      if (this.inferenceOnly) {
+        receivedBytes += Buffer.byteLength(d);
+        if (receivedBytes > 32 * 1024 * 1024) {
+          this.child.kill("SIGKILL");
+          return;
+        }
+      }
       buf += d;
       for (let k = buf.indexOf("\n"); k >= 0; k = buf.indexOf("\n")) {
         const line = buf.slice(0, k).trim();
@@ -285,7 +326,8 @@ export class AppServer {
 
   private received(m: Message) {
     if (m.method && m.id !== undefined) {
-      const reply = answer(m.method, m.params);
+      // A draft never grants an approval, including Foundry MCP approvals.
+      const reply = answer(m.method, this.inferenceOnly ? undefined : m.params);
       this.asked.push({
         method: m.method,
         answered: "result" in reply ? reply.result : reply.error,
@@ -342,7 +384,10 @@ export class AppServer {
         title: "Helix Foundry",
         version: "1",
       },
-      capabilities: { experimentalApi: false, requestAttestation: false },
+      capabilities: {
+        experimentalApi: this.inferenceOnly,
+        requestAttestation: false,
+      },
     });
     this.notify("initialized");
     return /\/(\d+\.\d+\.\d+[\w.+-]*)/.exec(init?.userAgent ?? "")?.[1];
@@ -352,6 +397,7 @@ export class AppServer {
   close(): Promise<void> {
     if (this.child.exitCode !== null || this.child.signalCode !== null)
       return Promise.resolve();
+    if (!this.child.pid) return Promise.resolve();
     return new Promise((resolve) => {
       const kill = setTimeout(() => this.child.kill("SIGKILL"), 3000);
       this.child.once("exit", () => (clearTimeout(kill), resolve()));

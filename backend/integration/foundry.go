@@ -503,6 +503,7 @@ type FoundryFileRefOutput struct {
 }
 
 type FoundryGenerationOutput struct {
+	DraftRuntime   string                  `json:"draft_runtime,omitempty"`
 	ID             string                  `json:"id"`
 	URL            string                  `json:"url,omitempty"`
 	Status         string                  `json:"status"`
@@ -2191,7 +2192,8 @@ func foundryLoadUnread(u *foundryv1.FoundryLoadUnread) *FoundryLoadUnreadOutput 
 
 func (s *Service) FoundryGeneration(workspaceID, ontologyID string, gen *foundryv1.OntologyGeneration) FoundryGenerationOutput {
 	out := FoundryGenerationOutput{
-		ID: gen.GetId(), URL: s.FoundryLink(workspaceID, "ontology", ontologyID, "generations", gen.GetId()), Status: EnumName(gen.GetStatus().String(), "ONTOLOGY_GENERATION_STATUS_"), Title: gen.GetTitle(), Goal: gen.GetGoal(),
+		DraftRuntime: gen.GetDraftRuntime(),
+		ID:           gen.GetId(), URL: s.FoundryLink(workspaceID, "ontology", ontologyID, "generations", gen.GetId()), Status: EnumName(gen.GetStatus().String(), "ONTOLOGY_GENERATION_STATUS_"), Title: gen.GetTitle(), Goal: gen.GetGoal(),
 		Tables: make([]FoundryTableRefOutput, 0, len(gen.GetTables())), DocumentSetIDs: append([]string{}, gen.GetDocumentSetIds()...),
 		Files:           make([]FoundryFileRefOutput, 0, len(gen.GetDocuments())),
 		ResultVersionID: gen.GetResultVersionId(), Error: gen.GetError(), Attempts: gen.GetAttempts(),

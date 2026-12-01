@@ -182,7 +182,14 @@ func TestOntologyGenerationQuestions(t *testing.T) {
 		_, err := testDB.Exec(`UPDATE foundry_ontology_generations SET asked_at=NOW(6) - INTERVAL 8 DAY WHERE id=?`, gen.ID)
 		require.NoError(t, err)
 
-		due, err := db.ListOntologyGenerationsAskedBefore(ctx, time.Now().Add(-7*24*time.Hour), 10)
+		// The oldest outstanding question uses a subscription. It must remain
+		// pending for the owner without consuming the worker's one-row batch.
+		third := sampleOntology(t, db, workspaceID, "GQ-ONT-3").ID
+		subscription := startedGeneration(t, db, &model.OntologyGeneration{ID: id26("GQ-GEN-C"), WorkspaceID: workspaceID, OntologyID: third, Input: model.OntologyGenerationInput{DraftRuntime: "codex"}})
+		require.NoError(t, db.FinishOntologyGeneration(ctx, subscription.ID, "worker-1", asked))
+		_, err = testDB.Exec(`UPDATE foundry_ontology_generations SET asked_at=NOW(6) - INTERVAL 9 DAY WHERE id=?`, subscription.ID)
+		require.NoError(t, err)
+		due, err := db.ListOntologyGenerationsAskedBefore(ctx, time.Now().Add(-7*24*time.Hour), 1)
 		require.NoError(t, err)
 		require.Len(t, due, 1)
 		assert.Equal(t, gen.ID, due[0].ID)

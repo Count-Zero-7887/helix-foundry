@@ -103,7 +103,11 @@ func newAgentHostHandler(dir *directory.Store, turns *agent.Hosts, logger *slog.
 }
 
 func (h *agentHostHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxHostRequestBytes)
+	limit := int64(maxHostRequestBytes)
+	if strings.HasPrefix(r.URL.Path, "/agent-host/draft/jobs/") && strings.HasSuffix(r.URL.Path, "/finish") {
+		limit = 2 << 20
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	h.mux.ServeHTTP(w, r)
 }
 

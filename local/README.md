@@ -364,6 +364,12 @@ The helper reaches Foundry at `http://127.0.0.1:8081`, or the port `FOUNDRY_MCP_
 
 Each CLI keeps a thread's session on this computer (Claude Code under `~/.claude/projects/`, Codex in its `CODEX_HOME`), and it holds what Foundry's tools answered in that thread: graph reads, document text, reviews. The helper deletes a thread's sessions once the thread is deleted in Foundry (it asks as it starts, then hourly), and every one when it is revoked. Your plan's terms decide whether you may use your subscription this way.
 
+## Generate an ontology with your ChatGPT subscription
+
+In a local workspace, an owner can choose **Generate → Draft model → ChatGPT via paired helper**. Pair the helper from this release, confirm Codex in **Settings → AI models**, and keep it running. The model selection applies to this generation and its follow-up questions. Each new generation starts with **Workspace default**.
+
+Choose the source connectors and document sets for the run. The goal, table fields and rows, file names, document text, draft, and any answers you submit can be sent to ChatGPT. The helper uses your signed-in Codex CLI and your ChatGPT plan limits. Foundry runs the ontology tools, checks mappings, and loads the resulting graph through its usual workflow. Ask, document ingestion, and the general workspace AI setting keep their own model configuration.
+
 ## Ask over HTTP
 
 Use `POST http://localhost:8081/v1/ontologies/<ontology-id>/ask` with the same bearer, `Content-Type: application/json`, an `Idempotency-Key` of at most 64 bytes of UTF-8, compared exactly, and `{"question":"What is in the data?"}`. The ontology must have a ready or partial current load and an AI provider configured.

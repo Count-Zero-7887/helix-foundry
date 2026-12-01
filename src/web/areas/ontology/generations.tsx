@@ -408,6 +408,14 @@ export function GenerationPage({ generationId }: { generationId: string }) {
                   "No version was current"
                 ),
               },
+              ...(g.draftRuntime === "codex"
+                ? [
+                    {
+                      label: "Draft runtime",
+                      value: "ChatGPT via paired helper",
+                    },
+                  ]
+                : []),
               { label: "Model", value: g.model, mono: true },
               { label: "Generation ID", value: g.id, mono: true },
             ]}

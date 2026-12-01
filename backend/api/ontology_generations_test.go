@@ -1041,3 +1041,66 @@ func TestFoundryFileReadProto(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexOntologyDraft(t *testing.T) {
+	for _, tc := range []struct {
+		name                                   string
+		runtime                                string
+		ids                                    []string
+		sample                                 string
+		hosted, otherOwner, noConsent, offline bool
+		want                                   codes.Code
+	}{
+		{name: "owner chooses paired helper", runtime: "codex", ids: []string{"conn-1"}},
+		{name: "online helper cannot stand in for owner consent", runtime: "codex", ids: []string{"conn-1"}, noConsent: true, want: codes.FailedPrecondition},
+		{name: "chat-only helper", runtime: "codex", ids: []string{"conn-1"}, offline: true, want: codes.FailedPrecondition},
+		{name: "hosted installation", runtime: "codex", ids: []string{"conn-1"}, hosted: true, want: codes.FailedPrecondition},
+		{name: "only owner can send data", runtime: "codex", ids: []string{"conn-1"}, otherOwner: true, want: codes.PermissionDenied},
+		{name: "requires explicit selection", runtime: "codex", want: codes.InvalidArgument},
+		{name: "rejects sample", runtime: "codex", ids: []string{"conn-1"}, sample: "acme", want: codes.InvalidArgument},
+		{name: "unknown runtime", runtime: "other", ids: []string{"conn-1"}, want: codes.InvalidArgument},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, store := generationService(t, 50)
+			s.deps.Cfg.Foundry.Agent.Enabled = true
+			hosts := newAgentHosts()
+			if !tc.hosted {
+				s.deps.AgentHosts = hosts
+			}
+			if !tc.otherOwner {
+				s.deps.People = wsOwner{}
+			}
+			if !tc.noConsent {
+				_, err := hosts.SetAgentRuntime(personCtx, "ws-1", foundrymodel.FoundryAgentRuntimeAPI, true, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.deps.CodexDraftAvailable = func(ws string) bool { return ws == "ws-1" && !tc.offline }
+			titler, writer := titleModel("Workspace model was called", nil)
+			s.deps.GenerationTitles = titler
+			resp, err := s.GenerateOntology(personCtx, &foundryv1.GenerateOntologyRequest{
+				WorkspaceId: "ws-1", OntologyId: "ont-1", ConnectorIds: tc.ids, DraftRuntime: tc.runtime, Sample: tc.sample, Goal: "Trace the library catalog.",
+			})
+			if status.Code(err) != tc.want {
+				t.Fatalf("GenerateOntology = %v, want %s", err, tc.want)
+			}
+			if writer.calls.Load() != 0 {
+				t.Fatal("sent subscription draft to workspace title model")
+			}
+			if err != nil {
+				if len(store.generations) != 0 {
+					t.Fatal("refused draft was queued")
+				}
+				return
+			}
+			if got := resp.GetGeneration(); got.GetDraftRuntime() != "codex" || got.GetTitle() == "" || store.generations[0].Input.DraftRuntime != "codex" || len(got.GetTables()) != 1 {
+				t.Fatalf("queued draft: %+v", got)
+			}
+			got, err := s.GetFoundryAgentRuntime(personCtx, &foundryv1.GetFoundryAgentRuntimeRequest{WorkspaceId: "ws-1"})
+			if err != nil || !got.GetRuntime().GetCodexDraftAvailable() || got.GetRuntime().GetRuntime() != "api" {
+				t.Fatalf("runtime settings: %+v %v", got, err)
+			}
+		})
+	}
+}

@@ -80,6 +80,16 @@ func (s *Service) GenerateOntology(ctx context.Context, req *foundryv1.GenerateO
 	if req.GetNoConnectors() && len(req.GetConnectorIds()) > 0 {
 		return nil, status.Error(codes.InvalidArgument, "connector_ids must be empty with no_connectors")
 	}
+	if req.GetDraftRuntime() != "" {
+		switch {
+		case req.GetDraftRuntime() != "codex":
+			return nil, status.Error(codes.InvalidArgument, "draft_runtime must be empty or codex")
+		case req.GetSample() != "":
+			return nil, status.Error(codes.InvalidArgument, "sample drafts do not use a draft runtime")
+		case len(req.GetConnectorIds()) == 0 && !req.GetNoConnectors():
+			return nil, status.Error(codes.InvalidArgument, "choose explicit connector_ids or no_connectors for a ChatGPT draft")
+		}
+	}
 	switch name := req.GetSample(); {
 	case name == "":
 	case name != sample.Acme:
@@ -102,7 +112,7 @@ func (s *Service) GenerateOntology(ctx context.Context, req *foundryv1.GenerateO
 	// The sample's draft is ready-made: no model drafts or titles it, so it
 	// needs no AI provider.
 	if req.GetSample() == "" {
-		if err := s.requireAI(ctx, ws); err != nil {
+		if err := s.requireDraftRuntime(ctx, ws, req.GetDraftRuntime()); err != nil {
 			return nil, err
 		}
 	}
@@ -255,6 +265,7 @@ func (s *Service) GenerateOntology(ctx context.Context, req *foundryv1.GenerateO
 		gen.Input.BaseVersionID = *o.CurrentVersionID
 	}
 	gen.Input.LoadWhenReady = req.GetLoadWhenReady()
+	gen.Input.DraftRuntime = req.GetDraftRuntime()
 	if goal := req.GetGoal(); goal != "" {
 		gen.Goal = &goal
 	}
@@ -283,7 +294,12 @@ func (s *Service) GenerateOntology(ctx context.Context, req *foundryv1.GenerateO
 			log.From(ctx).Warn("title ontology generation failed", "generation", gen.ID, "err", err)
 		}
 	} else if gen.Goal != nil {
-		if title := s.deps.GenerationTitles.Title(ctx, ws, gen.ID, *gen.Goal); title != "" {
+		titler := s.deps.GenerationTitles
+		if gen.Input.DraftRuntime == "codex" {
+			// Use the goal's first sentence locally for a subscription draft.
+			titler = nil
+		}
+		if title := titler.Title(ctx, ws, gen.ID, *gen.Goal); title != "" {
 			if err := s.deps.DB.SetOntologyGenerationTitle(ctx, gen.ID, title); err != nil {
 				log.From(ctx).Warn("title ontology generation failed", "generation", gen.ID, "err", err)
 			}
@@ -291,6 +307,32 @@ func (s *Service) GenerateOntology(ctx context.Context, req *foundryv1.GenerateO
 	}
 	// Just queued: no result to withhold.
 	return s.ontologyGenerationResponse(ctx, o.ID, gen.ID, false)
+}
+
+// requireDraftRuntime applies the same checks when a waiting draft is resumed.
+func (s *Service) requireDraftRuntime(ctx context.Context, ws, runtime string) error {
+	switch runtime {
+	case "":
+		return s.requireAI(ctx, ws)
+	case "codex":
+	default:
+		return status.Error(codes.InvalidArgument, "draft_runtime must be empty or codex")
+	}
+	hosts, err := s.agentHosts(ctx, ws)
+	if err != nil {
+		return err
+	}
+	setting, err := hosts.AgentRuntime(ctx, ws)
+	if err != nil {
+		return status.Errorf(codes.Internal, "read Codex consent: %v", err)
+	}
+	if setting.CodexConfirmedAt == nil {
+		return foundryPrecondition(ws, "FOUNDRY_AGENT_CODEX_UNCONFIRMED", "confirm Codex in Settings › AI models before drafting with ChatGPT")
+	}
+	if s.deps.CodexDraftAvailable == nil || !s.deps.CodexDraftAvailable(ws) {
+		return foundryPrecondition(ws, "FOUNDRY_CODEX_DRAFT_UNAVAILABLE", "start a paired helper that supports ontology generation and is signed in to ChatGPT")
+	}
+	return nil
 }
 
 func (s *Service) GetOntologyGeneration(ctx context.Context, req *foundryv1.GetOntologyGenerationRequest) (*foundryv1.OntologyGenerationResponse, error) {
@@ -372,7 +414,7 @@ func (s *Service) AnswerOntologyGeneration(ctx context.Context, req *foundryv1.A
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-	if err := s.requireAI(ctx, o.WorkspaceID); err != nil {
+	if err := s.requireDraftRuntime(ctx, o.WorkspaceID, gen.Input.DraftRuntime); err != nil {
 		return nil, err
 	}
 	err = s.deps.DB.AnswerOntologyGeneration(ctx, o.ID, gen.ID, gen.Questions.DraftRev, answers)
@@ -441,6 +483,7 @@ func ontologyGenerationToProto(gen *foundrymodel.OntologyGeneration, evidence bo
 		Id: gen.ID, WorkspaceId: gen.WorkspaceID, OntologyId: gen.OntologyID, Status: generationStatusToProto[gen.Status],
 		Attempts:      int32(gen.Attempts),
 		BaseVersionId: gen.Input.BaseVersionID,
+		DraftRuntime:  gen.Input.DraftRuntime,
 		Sample:        gen.Input.Sample,
 		LoadWhenReady: gen.Input.LoadWhenReady,
 		CreatedAt:     timestamppb.New(gen.CreatedAt), NextAttemptAt: timestamppb.New(gen.NextAttemptAt),
@@ -482,7 +525,7 @@ func ontologyGenerationToProto(gen *foundrymodel.OntologyGeneration, evidence bo
 		return out
 	}
 	out.AskedAt, out.QuestionRound = timestamppb.New(asked.AskedAt), int32(asked.Round)
-	if gen.Status == foundrymodel.OntologyGenerationNeedsInput {
+	if gen.Status == foundrymodel.OntologyGenerationNeedsInput && gen.Input.DraftRuntime != "codex" {
 		out.AnswersDueAt = timestamppb.New(asked.AskedAt.Add(answerWait))
 	}
 	for _, q := range asked.Asked {

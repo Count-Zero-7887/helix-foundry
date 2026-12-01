@@ -56,7 +56,9 @@ export function GenerationQuestions({
       kind: "answer" | "cancel";
       error: unknown;
     } | null>(null);
-  const aiReady = useAiConfigured(),
+  const workspaceReady = useAiConfigured(),
+    codex = g.draftRuntime === "codex",
+    aiReady = codex ? true : workspaceReady,
     manage = canManage(role);
   // Pending until the generation is read again: answered, it is queued and
   // polled (and these questions go); cancelled, it ended. Re-enabled
@@ -95,7 +97,7 @@ export function GenerationQuestions({
           before it drafts
         </span>
       }
-      subtitle={`${g.askedAt ? `Asked ${formatRelative(g.askedAt)}. ` : ""}It drafts on from your answers.${due}`}
+      subtitle={`${g.askedAt ? `Asked ${formatRelative(g.askedAt)}. ` : ""}${codex ? "Your answers are sent to ChatGPT through the paired helper." : "It drafts on from your answers."}${due}`}
       actions={
         manage && (
           <Button
@@ -114,7 +116,7 @@ export function GenerationQuestions({
         <p className="on-muted">
           These questions can’t be shown here. Reload to update Foundry.
         </p>
-      ) : manage ? (
+      ) : manage && (!codex || role === "owner") ? (
         <AiRefusal
           action="Answering the agent"
           error={answerError}
@@ -151,7 +153,9 @@ export function GenerationQuestions({
         <>
           <QuestionList questions={questions} />
           <p className="on-muted">
-            An owner or admin of this workspace answers them.
+            {codex
+              ? "Only the workspace owner can send answers to ChatGPT."
+              : "An owner or admin of this workspace answers them."}
           </p>
         </>
       )}

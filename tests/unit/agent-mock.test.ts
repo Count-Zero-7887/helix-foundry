@@ -705,6 +705,7 @@ describe("where Founder runs", () => {
         hosts: [],
         online: [],
         codexConfirmedAt: null,
+        codexDraftAvailable: false,
         codexMinVersion: "0.169.0",
         grokModel: "",
         grokMinVersion: "0.2.101",

@@ -72,7 +72,7 @@ func NewTitler(read foundryreadv1.FoundryReadClient, logger *slog.Logger) *Title
 // fails, and waits for the model at most Timeout.
 func (t *Titler) Title(ctx context.Context, workspaceID, generationID, goal string) string {
 	fallback := firstTitle(sentenceEnd.Split(goal, -1))
-	if t.Writer == nil || fallback == "" {
+	if t == nil || t.Writer == nil || fallback == "" {
 		return fallback
 	}
 	title, err := t.ask(ctx, workspaceID, generationID, goal)
