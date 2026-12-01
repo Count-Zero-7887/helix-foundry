@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
@@ -231,7 +231,9 @@ export async function harness(seed?: Blob) {
       "-days",
       "1",
       "-subj",
-      "/CN=localhost",
+      // A checkpoint fork keeps two test authorities trusted at once. Distinct
+      // subjects let TLS select the signer for each loopback server.
+      "/CN=" + basename(dir),
       "-addext",
       "subjectAltName=IP:127.0.0.1",
       "-keyout",
