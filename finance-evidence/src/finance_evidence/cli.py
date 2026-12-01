@@ -52,8 +52,8 @@ def run(
         lock(output, check),
         duckdb.connect(":memory:" if check else str(output / "evidence.duckdb")) as db,
     ):
-        db.execute(store.SCHEMA)
         db.execute("BEGIN TRANSACTION")
+        db.execute(store.SCHEMA)
         counts: Counter[str] = Counter()
         options: dict[str, list[set[str]]] = defaultdict(list)
         bodies, attachments = mail.scan()
@@ -106,9 +106,12 @@ def run(
                     )
                     store.record(db, source)
                     counts["workbooks_" + source.state] += 1
-        store.update_disagreements(db)
+        unresolved = store.resolve_legacy_versions(db, version, mappings)
+        if unresolved:
+            counts["sources_needing_rescan"] = unresolved
+        store.refresh_candidates(db)
         for state, count in db.execute(
-            "SELECT state,count(*) FROM extractions GROUP BY state"
+            "SELECT state,count(*) FROM current_extractions GROUP BY state"
         ).fetchall():
             counts["extractions_" + state] = count
         if not check:

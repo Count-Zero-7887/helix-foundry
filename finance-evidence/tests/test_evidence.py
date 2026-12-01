@@ -305,6 +305,159 @@ def test_retry_version_and_check(tmp_path):
     assert manifest(tmp_path) == before
 
 
+def test_parser_reinterpretation_and_real_source_disagreement(tmp_path, monkeypatch):
+    original = body(HTML_TABLE.format(row("1001", "10 USD")))
+    corrected = body(HTML_TABLE.format(row("1001", "12 USD")))
+    extract = html_tables.extract
+
+    def reinterpret(body, currency, version):
+        source = extract(body, currency, version)
+        if version == "next" and body == original:
+            amount = next(item for item in source.values if item.role)
+            amount.amount = Decimal("11")
+        return source
+
+    monkeypatch.setattr(html_tables, "extract", reinterpret)
+    run(Rows([original]), tmp_path, None, [])
+    before = current(tmp_path)
+    amounts = "SELECT amount FROM invoice_observations ORDER BY amount"
+    for _ in range(2):
+        counts = run(Rows([original]), tmp_path, None, [], html_version="next")
+        snapshot = current(tmp_path)
+        assert counts["extractions_parsed"] == 3
+        assert query(snapshot, amounts) == [(Decimal(11),)]
+        assert query(snapshot, "SELECT state FROM candidates") == [("pending",)]
+        assert query(
+            snapshot,
+            "SELECT amount FROM extractions WHERE field='amount' ORDER BY amount",
+        ) == [(Decimal(10),), (Decimal(11),)]
+    assert query(before, amounts) == [(Decimal(10),)]
+    with (
+        patch.object(store, "refresh_candidates", side_effect=ValueError("injected")),
+        pytest.raises(ValueError),
+    ):
+        run(Rows([original]), tmp_path, None, [])
+    assert current(tmp_path) == snapshot
+    assert query(tmp_path / "evidence.duckdb", amounts) == [(Decimal(11),)]
+    run(Rows([original, corrected]), tmp_path, None, [], html_version="next")
+    assert query(current(tmp_path), amounts) == [(Decimal(11),), (Decimal(12),)]
+    assert query(current(tmp_path), "SELECT state FROM candidates") == [("changed",)]
+
+
+def test_workbook_remap_reassigns_candidate_and_can_remove_observations(tmp_path):
+    inbox, output = tmp_path / "in", tmp_path / "out"
+    inbox.mkdir()
+    book = Workbook()
+    sheet = book.active
+    sheet.append(["Vendor", "Old ID", "New ID", "Total"])
+    sheet.append(["Example", "A", "B", 20])
+    book.save(inbox / "input.xlsx")
+    first = Mapping(
+        "*.xlsx",
+        sheet.title,
+        1,
+        {"A": "vendor", "B": "invoice", "D": "total"},
+        currency="USD",
+    )
+    second = replace(
+        first, columns={"A": "vendor", "C": "invoice", "D": "tax"}, currency="EUR"
+    )
+    run(Rows([]), output, inbox, [first])
+    run(Rows([]), output, inbox, [second])
+    snapshot = current(output)
+    assert query(
+        snapshot, "SELECT invoice_number, role, currency FROM invoice_observations"
+    ) == [("B", "tax", "EUR")]
+    assert query(snapshot, "SELECT count(*) FROM candidate_sources") == [(1,)]
+    assert query(snapshot, "SELECT count(*) FROM candidates") == [(1,)]
+    run(Rows([]), output, inbox, [])
+    snapshot = current(output)
+    for table in ("invoice_observations", "candidates", "candidate_sources"):
+        assert query(snapshot, f"SELECT count(*) FROM {table}") == [(0,)]
+    assert query(
+        snapshot, "SELECT count(DISTINCT extraction_version) FROM extractions"
+    ) == [(2,)]
+    run(Rows([]), output, inbox, [first])
+    assert query(
+        current(output),
+        "SELECT invoice_number, role, currency FROM invoice_observations",
+    ) == [("A", "total", "USD")]
+
+
+def restore_legacy_schema(tmp_path):
+    # Recreate the schema of the first release: it stored versions but no active selection.
+    with duckdb.connect(str(tmp_path / "evidence.duckdb")) as db:
+        db.execute("DROP VIEW invoice_observations")
+        db.execute("DROP VIEW current_extractions")
+        db.execute("ALTER TABLE sources DROP COLUMN active_extraction_version")
+        db.execute("""CREATE VIEW invoice_observations AS SELECT * FROM extractions
+                      WHERE field='amount' AND candidate_id IS NOT NULL""")
+
+
+def test_legacy_store_backfills_unambiguous_sources_and_reports_others(tmp_path):
+    known = body(HTML_TABLE.format(row("legacy", "8 USD")))
+    ambiguous = body(HTML_TABLE.format(row("rescan", "10 USD")))
+    run(Rows([known, ambiguous]), tmp_path, None, [])
+    run(Rows([ambiguous]), tmp_path, None, [], html_version="prior")
+    restore_legacy_schema(tmp_path)
+    counts = run(Rows([]), tmp_path, None, [])
+    assert counts["sources_needing_rescan"] == 1
+    snapshot = current(tmp_path)
+    assert query(snapshot, "SELECT invoice_number FROM invoice_observations") == [
+        ("legacy",)
+    ]
+    assert query(snapshot, "SELECT count(*) FROM candidates") == [(1,)]
+    assert query(snapshot, "SELECT count(*) FROM candidate_sources") == [(1,)]
+    assert query(snapshot, "SELECT count(*) FROM extractions WHERE field='amount'") == [
+        (3,)
+    ]
+    counts = run(Rows([ambiguous]), tmp_path, None, [], html_version="prior")
+    assert "sources_needing_rescan" not in counts
+    assert query(
+        current(tmp_path), "SELECT invoice_number FROM invoice_observations ORDER BY 1"
+    ) == [("legacy",), ("rescan",)]
+
+
+def test_absent_legacy_workbook_requires_matching_mapping(tmp_path):
+    inbox, output = tmp_path / "in", tmp_path / "out"
+    inbox.mkdir()
+    workbook = inbox / "test.xlsx"
+    make_book(workbook, 90)
+    configured = Mapping(
+        "*.xlsx",
+        "Bills",
+        1,
+        {"A": "vendor", "B": "invoice", "C": "total"},
+        currency="USD",
+    )
+    empty = replace(configured, columns={"F": "total"})
+    run(Rows([]), output, inbox, [configured])
+    kept = output / query(current(output), "SELECT path FROM sources")[0][0]
+    run(Rows([]), output, inbox, [empty])
+    workbook.unlink()
+    restore_legacy_schema(output)
+    counts = run(Rows([]), output, inbox, [empty])
+    assert counts["sources_needing_rescan"] == 1
+    assert query(current(output), "SELECT amount FROM invoice_observations") == []
+    assert query(
+        current(output), "SELECT amount FROM extractions WHERE field='amount'"
+    ) == [(Decimal(90),)]
+    # A known, matching mapping can recover retained evidence even while the input is absent.
+    counts = run(Rows([]), output, inbox, [configured])
+    assert "sources_needing_rescan" not in counts
+    assert query(current(output), "SELECT amount FROM invoice_observations") == [
+        (Decimal(90),)
+    ]
+    assert query(current(output), "SELECT state FROM candidates") == [("pending",)]
+    assert query(current(output), "SELECT link_kind FROM candidate_sources") == [
+        ("extraction",)
+    ]
+    shutil.copyfile(kept, workbook)
+    counts = run(Rows([]), output, inbox, [empty])
+    assert "sources_needing_rescan" not in counts
+    assert query(current(output), "SELECT amount FROM invoice_observations") == []
+
+
 def test_snapshot_interruptions_reader_and_pruning(tmp_path):
     run(Rows([M1]), tmp_path, None, [])
     first = current(tmp_path)
