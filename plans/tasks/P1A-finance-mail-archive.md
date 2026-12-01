@@ -1,6 +1,6 @@
 # P1A. Finance mail archive, in PostgreSQL
 
-**Status:** revised twice after review, and waiting for a look at the second revision. Not ready to start. **Size:** large. **Targets:** `release-0.1`. **Order:** parallel with P1B. Both follow `plans/tasks/P1-shared-keys.md` and use `plans/tasks/p1-fixtures/`, which are part of this brief.
+**Status:** implemented for review. **Size:** large. **Targets:** `release-0.1`. **Order:** parallel with P1B. Both follow `plans/tasks/P1-shared-keys.md` and use `plans/tasks/p1-fixtures/`, which are part of this brief.
 
 ## Why
 
@@ -49,8 +49,17 @@ A settings file, named with `--config`, unknown fields refused:
   "enabled": false,
   "folders": ["inbox", "Finance"],
   "since": "2026-01-01",
-  "protected": { "senders": ["@regulator.example.com"], "sender_contains": ["legal", "compliance"], "subject_contains": ["regulator"] },
-  "include": { "senders": ["billing@vendor.example.com"], "folders": ["Finance"], "subject_contains": ["invoice", "purchase order", "requisition"], "sender_contains": ["erp"] },
+  "protected": {
+    "senders": ["@regulator.example.com"],
+    "sender_contains": ["legal", "compliance"],
+    "subject_contains": ["regulator"]
+  },
+  "include": {
+    "senders": ["billing@vendor.example.com"],
+    "folders": ["Finance"],
+    "subject_contains": ["invoice", "purchase order", "requisition"],
+    "sender_contains": ["erp"]
+  },
   "pdfs": "eligible",
   "archive_dsn_file": "/run/secrets/archive-writer-dsn",
   "read_gateway_file": "/run/secrets/m365-read-gateway",
@@ -68,6 +77,7 @@ A settings file, named with `--config`, unknown fields refused:
 - `enabled`: off by default, as in `bee-export`; off starts nothing and changes nothing.
 
 **Settings that change.** Helix is the owner's personal archive, and the owner is its only user. Every settings change is a row in `coverage_changes`.
+
 - A narrower rule (a new protected entry, a removed include entry, a later `since`, a removed folder) controls **future collection only**: from then on, a newly excluded message is not saved. Mail already captured stays as it is, in the archive and in `foundry_mail`, searchable and citable, with its PDFs. Removing captured mail is a separate, explicit operation by the owner, not part of this task.
 - A wider rule (a removed protected entry, a new include entry, an earlier `since`, a new folder): every affected folder rebuilds its baseline, so older messages Graph would send no new event for are classified again.
 
@@ -100,20 +110,20 @@ The real settings, with real addresses, live only on the owner's machine. This r
 
 PostgreSQL 17. One schema, `archive`. Numbered SQL files in `mail-archive/sql/`, applied in order and recorded. Names below are required, with the columns `P1-shared-keys.md` pins; other columns and types are the builder's, and the pull request lists them.
 
-| Table | One row per | Holds |
-|---|---|---|
-| `messages` | message | `message_key` (primary key), account key, immutable id, internet message id, conversation id, `subject`, `sender`, recipients, sent time, `received_at`, modified time, `status`, first and last seen, absence first observed, current body observation |
-| `bodies` | body observation | `message_key`, `body_revision`, `content_type` (key together), `body` exactly as received, `unique_body` when given, first seen |
-| `memberships` | message and folder | the last complete-round observation in that folder, and staged ones |
-| `attachments` | attachment | `attachment_key` (primary key), `message_key`, `name`, `content_type`, size, inline flag, `file_state` (`saved`, `pending`, `too_large`, `refused`, `failed`, `skipped`), `file_sha256` and `file_path` when saved |
-| `files` | stored file | `file_sha256` (primary key), `file_path`, size, first saved |
-| `work` | work item | kind, target, state, attempts, created and finished |
-| `classifications` | listed id | immutable id, eligible or not, rule matched, time |
-| `folder_state` | collected folder | folder id, delta link, baseline state, staged round |
-| `status_changes` | transition | message, from, to, observed time, round |
-| `scans` | run | start, end, outcome, counts |
-| `coverage_changes` | settings change | time, what changed |
-| `foundry_mail` | captured message | the projection Foundry reads, below |
+| Table              | One row per        | Holds                                                                                                                                                                                                                                                   |
+| ------------------ | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `messages`         | message            | `message_key` (primary key), account key, immutable id, internet message id, conversation id, `subject`, `sender`, recipients, sent time, `received_at`, modified time, `status`, first and last seen, absence first observed, current body observation |
+| `bodies`           | body observation   | `message_key`, `body_revision`, `content_type` (key together), `body` exactly as received, `unique_body` when given, first seen                                                                                                                         |
+| `memberships`      | message and folder | the last complete-round observation in that folder, and staged ones                                                                                                                                                                                     |
+| `attachments`      | attachment         | `attachment_key` (primary key), `message_key`, `name`, `content_type`, size, inline flag, `file_state` (`saved`, `pending`, `too_large`, `refused`, `failed`, `skipped`), `file_sha256` and `file_path` when saved                                      |
+| `files`            | stored file        | `file_sha256` (primary key), `file_path`, size, first saved                                                                                                                                                                                             |
+| `work`             | work item          | kind, target, state, attempts, created and finished                                                                                                                                                                                                     |
+| `classifications`  | listed id          | immutable id, eligible or not, rule matched, time                                                                                                                                                                                                       |
+| `folder_state`     | collected folder   | folder id, delta link, baseline state, staged round                                                                                                                                                                                                     |
+| `status_changes`   | transition         | message, from, to, observed time, round                                                                                                                                                                                                                 |
+| `scans`            | run                | start, end, outcome, counts                                                                                                                                                                                                                             |
+| `coverage_changes` | settings change    | time, what changed                                                                                                                                                                                                                                      |
+| `foundry_mail`     | captured message   | the projection Foundry reads, below                                                                                                                                                                                                                     |
 
 **`foundry_mail`**, a base table (Foundry's `postgres` kind discovers base tables only): `message_key` (primary key), subject, sender, received time, folders as text, `status`, last seen, absence first observed, `body_revision`, the plain-text rendering, PDF names with their `file_sha256` as text, and `updated_at`, which advances whenever any of these change, status-only changes included. Nothing else: no raw HTML, gateway address, delta link or work state.
 
@@ -123,7 +133,7 @@ PostgreSQL 17. One schema, `archive`. Numbered SQL files in `mail-archive/sql/`,
 
 Without a model, deterministic, the same text every time for the same body observation. Fixture `m1`'s expected rendering is in `p1-fixtures/expected.json`, byte for byte.
 
-- **HTML.** Block elements end lines. Tables render row by row, cells joined with ` | `; a row whose cells are all empty is not written; a table nested in a cell renders after the row that holds it. Links keep their text and address in brackets. Scripts, styles and comments are dropped. Whitespace runs collapse.
+- **HTML.** Block elements end lines. Tables render row by row, cells joined with `|`; a row whose cells are all empty is not written; a table nested in a cell renders after the row that holds it. Links keep their text and address in brackets. Scripts, styles and comments are dropped. Whitespace runs collapse.
 - **Three parts, each under its own label,** split as `P1-shared-keys.md` defines: `Authored text:`, `Quoted text, not written by the sender:`, and `Uncertain text, which may be an earlier message:`. An empty part and its label are left out. Each part is its label line, then its lines, every line ending in a newline; parts are separated by one empty line.
 
 ## PDFs

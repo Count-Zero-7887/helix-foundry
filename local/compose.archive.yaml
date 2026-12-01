@@ -1,0 +1,62 @@
+# Add explicitly alongside compose.yaml when using the finance archive.
+services:
+  archive-db:
+    image: postgres:17.11-alpine@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b
+    environment:
+      POSTGRES_DB: archive
+      POSTGRES_PASSWORD_FILE: /run/secrets/archive-admin-password
+    secrets:
+      - archive-admin-password
+      - archive-writer-password
+      - foundry-reader-password
+      - analytics-reader-password
+    volumes:
+      - archive-db:/var/lib/postgresql/data
+      - ./archive/init-roles.sh:/docker-entrypoint-initdb.d/10-archive-roles.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d archive"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  archive-pdf-init:
+    image: postgres:17.11-alpine@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b
+    network_mode: none
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-ec"]
+    command: ["chown 65532:65532 /finance-pdfs && chmod 700 /finance-pdfs"]
+    volumes: ["finance-pdfs:/finance-pdfs"]
+    restart: "no"
+  mail-archive:
+    build: ../mail-archive
+    user: "65532:65532"
+    depends_on:
+      archive-db: { condition: service_healthy }
+      archive-pdf-init: { condition: service_completed_successfully }
+    secrets:
+      - archive-config
+      - archive-writer-dsn
+      - m365-read-gateway
+      - m365-file-gateway
+    volumes: ["finance-pdfs:/finance-pdfs"]
+    restart: "no"
+  foundry:
+    environment:
+      HELIX_FOUNDRY__SOURCES__BASE: /sources
+    volumes: ["finance-pdfs:/sources/finance_pdfs:ro"]
+
+volumes:
+  archive-db: {}
+  finance-pdfs: {}
+
+secrets:
+  archive-admin-password:
+    { file: "${ARCHIVE_SECRETS_DIR:?set ARCHIVE_SECRETS_DIR}/admin-password" }
+  archive-writer-password: { file: "${ARCHIVE_SECRETS_DIR}/writer-password" }
+  foundry-reader-password:
+    { file: "${ARCHIVE_SECRETS_DIR}/foundry-reader-password" }
+  analytics-reader-password:
+    { file: "${ARCHIVE_SECRETS_DIR}/analytics-reader-password" }
+  archive-config: { file: "${ARCHIVE_SECRETS_DIR}/archive.json" }
+  archive-writer-dsn: { file: "${ARCHIVE_SECRETS_DIR}/writer-dsn" }
+  m365-read-gateway: { file: "${ARCHIVE_SECRETS_DIR}/read-gateway" }
+  m365-file-gateway: { file: "${ARCHIVE_SECRETS_DIR}/file-gateway" }

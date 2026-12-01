@@ -1,0 +1,21 @@
+{
+  "enabled": false,
+  "folders": ["inbox", "Finance"],
+  "since": "2026-01-01",
+  "protected": {
+    "senders": ["@regulator.example.com"],
+    "sender_contains": ["legal", "compliance"],
+    "subject_contains": ["regulator"]
+  },
+  "include": {
+    "senders": ["billing@vendor.example.com"],
+    "folders": ["Finance"],
+    "subject_contains": ["invoice", "purchase order", "requisition"],
+    "sender_contains": ["erp"]
+  },
+  "pdfs": "eligible",
+  "archive_dsn_file": "/run/secrets/archive-writer-dsn",
+  "read_gateway_file": "/run/secrets/m365-read-gateway",
+  "file_gateway_file": "/run/secrets/m365-file-gateway",
+  "pdf_dir": "/finance-pdfs"
+}
