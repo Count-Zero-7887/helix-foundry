@@ -60,7 +60,16 @@ WHERE a.file_state = 'saved'
 ORDER BY a.attachment_key;
 ```
 
-P1A guarantees these columns exist with these types: `message_key`, `body_revision`, `attachment_key`, `file_sha256` `text`; `content_type` `text`, `html` or `text`; `body` `text`, the string exactly as received; `subject`, `sender`, `name`, `file_path` `text`; `received_at` `timestamptz`; `file_state` `text`. `file_path` is relative to the PDF folder. The bytes at a saved path always hash to its `file_sha256`. A PDF that finishes downloading after a run is simply found by the next.
+P1A guarantees these columns exist with these types: `message_key`, `body_revision`, `attachment_key`, `file_sha256` `text`; the body's `content_type` `text`, either `html` or `text` (the attachment query's `content_type` is the attachment's MIME type, such as `application/pdf`); `body` `text`, the string exactly as received; `subject`, `sender`, `name`, `file_path` `text`; `received_at` `timestamptz`; `file_state` `text`. `file_path` is relative to the PDF folder. The bytes at a saved path always hash to its `file_sha256`. A PDF that finishes downloading after a run is simply found by the next.
+
+## Quoted and authored parts of a body
+
+Shared by P1A's rendering and P1B's attribution, so both call the same text quoted:
+
+- **HTML.** Quoted: the content of a `<blockquote>`; and an element whose `id` is `divRplyFwdMsg` or whose `class` includes `gmail_quote`, with everything after it in document order. Everything else is authored.
+- **Text.** Quoted: lines beginning `>`. Uncertain: everything from a line `-----Original Message-----`, or from a `From:` line directly followed by a `Sent:` line. Everything else is authored.
+
+A table inside a quoted part is quoted, nested tables included.
 
 ## Fixtures
 

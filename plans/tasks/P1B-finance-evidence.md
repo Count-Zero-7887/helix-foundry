@@ -1,6 +1,6 @@
 # P1B. Finance evidence database, in DuckDB
 
-**Status:** revised once after review, and waiting for a look at the revision. Not ready to start. **Size:** medium. **Targets:** `release-0.1`. **Order:** parallel with P1A. Both follow `plans/tasks/P1-shared-keys.md` and use `plans/tasks/p1-fixtures/`, which are part of this brief.
+**Status:** revised twice after review, and waiting for a look at the second revision. Not ready to start. **Size:** medium. **Targets:** `release-0.1`. **Order:** parallel with P1A. Both follow `plans/tasks/P1-shared-keys.md` and use `plans/tasks/p1-fixtures/`, which are part of this brief.
 
 ## Why
 
@@ -30,11 +30,13 @@ finance-excel/ (filled by hand)      ─┼─► finance-evidence ──► evi
 
 **From HTML bodies.** Every table, with locators as `P1-shared-keys.md` defines. A table is a candidate table when one of its header rows names an amount column and an invoice, PO or reference column, by header words: `amount`, `total`, `invoice total` mean role `total`; `subtotal` means `subtotal`; `tax`, `vat` mean `tax`; `invoice`, `invoice #`, `invoice no` mean the invoice number; `po`, `purchase order` mean the PO number; `vendor`, `supplier` mean the vendor. Matching is on the header cell's text, case-folded, trimmed. A nested table's header row is looked for in that table. A table nested anywhere inside a candidate table is part of it: its own header words give its values' fields and roles, and it needs no invoice column of its own. Each value cell in a candidate table gives one extraction, with its field and, for amounts, its role.
 
-**From workbooks.** A private mapping file, one entry per workbook name pattern: the sheet, the header row, which columns are invoice number, vendor, date, and which are amounts with which role, and the workbook's decimal separator. A workbook matching no entry is a source with state `unmapped`. Cells are read with `data_only=True`: a formula's cached value. A formula cell with no cached value is an extraction marked `unevaluated`, its formula text kept, no value.
+**From workbooks.** A private mapping file, one entry per workbook name pattern: the sheet, the header row, which columns are invoice number, vendor, date, and which are amounts with which role, and the workbook's decimal separator. A workbook matching no entry is a source with state `unmapped`. The kept copy is opened twice: with `data_only=True` for cached values and with `data_only=False` for formulas. A cell holding a formula with no cached value is `unevaluated`, its formula text kept, no value; a cell with neither is blank and gives no extraction.
 
-**Amounts.** Parsed to `DECIMAL(18,2)`, never a float. The decimal separator is `.` with `,` as thousands, unless a workbook mapping says `,`. Parentheses mean negative. A leading or trailing currency code or sign is taken as the currency; otherwise the mapping's default; otherwise `unknown`. Text that does not parse is kept, marked `unparsed`. The raw text is always kept.
+**Amounts.** Parsed to `DECIMAL(18,2)`, never a float. The decimal separator is `.` with `,` as thousands, unless a workbook mapping says `,`. Parentheses mean negative. A leading or trailing three-letter currency code is taken as the currency. A sign shared by several currencies (`$`) gives a currency only through a matching setting (the mapping's, or the HTML default in the config file); without one it is `unknown`. Otherwise the mapping's default; otherwise `unknown`. Text that does not parse is kept, marked `unparsed`. The raw text is always kept.
 
-**Each extraction** carries its evidence reference, field, role (for amounts), raw text, parsed value, currency, state (`parsed`, `unparsed`, `unevaluated`) and `extraction_version`, a string naming the extractor and its rules, changed whenever they change.
+**Attribution.** Every mail extraction is `authored`, `quoted` or `uncertain`, by the split `P1-shared-keys.md` defines: a value in a table inside a quoted part is `quoted`. Workbook extractions are `authored`.
+
+**Each extraction** carries its evidence reference, field, role (for amounts), attribution, raw text, parsed value, currency, state (`parsed`, `unparsed`, `unevaluated`) and `extraction_version`, a string naming the extractor and its rules, changed whenever they change.
 
 **`extraction_id`** is SHA-256 of: the reference in canonical form, NUL, the field name, NUL, `extraction_version`. The worked example in `p1-fixtures/expected.json` must come out exactly.
 
@@ -44,8 +46,8 @@ A candidate is one invoice: a normalised vendor and a normalised invoice number,
 
 - **Normalisation:** Unicode NFKC, case-folded, every character that is not a letter or digit removed. `Made-Up Vendor LLC` and `made up vendor, llc` are the same vendor. Leading zeros are kept: `0999` and `999` are different invoices.
 - **Linking.** An extraction belongs to a candidate when its own row (an HTML table row or a workbook row) gives both identifiers. A message body whose candidate tables name exactly one candidate links all its amount extractions to it; one naming several links none, and each is `unassigned`. An extraction with only one identifier is `unassigned`. Nothing is guessed.
-- **PDFs.** A PDF source is linked to a candidate through its message, only when that message's body names exactly one candidate. The link is of kind `same_message` and carries no amount.
-- **Disagreement.** Amounts are compared only with the same role and the same known currency. Two `total` amounts in one currency that differ make the candidate `changed`; a subtotal and a tax never conflict with a total. An `unknown` currency is never compared. Every figure stays, each tracing to its bytes. This database never says which is right.
+- **PDFs.** A PDF source is linked to a candidate through its message, only when every body observation of that message names the same one candidate. If its body observations disagree (a message first naming invoice `1001`, then corrected to `1002`), the PDF stays a citable source, unassigned: nothing in the archive says which revision it came with, and a matching invoice elsewhere is not such evidence. The link is of kind `same_message` and carries no amount.
+- **Disagreement.** Only `authored` amounts are compared, and only with the same role and the same known currency. `quoted` and `uncertain` amounts are kept and linked, each with its citation, and never make a candidate `changed`. Two `total` amounts in one currency that differ make the candidate `changed`; a subtotal and a tax never conflict with a total. An `unknown` currency is never compared. Every figure stays, each tracing to its bytes. This database never says which is right.
 
 ## The database
 
@@ -57,11 +59,14 @@ One file, `evidence.duckdb`, with **one writer**: this program, holding the file
 | `extractions` | extracted value | `extraction_id`, the full reference, field, role, raw text, parsed value, currency, state, `extraction_version`, `candidate_id` or `unassigned` |
 | `candidates` | invoice | `candidate_id` from the normalised vendor and number, state `pending` or `changed` |
 | `candidate_sources` | link | candidate, source, link kind (`extraction`, `same_message`) |
+| `invoice_observations` | linked amount | as described above |
 | `runs` | run | start, end, counts, outcome |
 
 **Retries.** Running again over the same bytes with the same `extraction_version` adds no row to `sources`, `extractions`, `candidates` or `candidate_sources`; only `runs` gains one.
 
 **No trusted amounts here.** The words "approved", "trusted" and "promoted" appear in no table or column name.
+
+**For the accuracy check.** Each snapshot holds `invoice_observations`: one row per amount extraction linked to a candidate, with the vendor and invoice number as the source wrote them, the amount, currency, role, attribution, and the evidence reference. Claude checks these against Oracle Fusion in a later step, outside this program; this task only publishes them.
 
 ## Snapshots
 
@@ -102,21 +107,23 @@ Mail:
 5. `m2`'s PDF: a source `unextracted`, linked to the candidate as `same_message`, with no amount.
 6. A body naming two invoices: its amounts `unassigned`, its PDF linked to neither.
 7. A row with a vendor and no invoice number: `unassigned`.
+8. A reply whose own table gives invoice `1001` a total of `4,900.00 USD` and whose quoted earlier message has a table giving `4,500.00 USD`: the first `authored`, the second `quoted`, each with its citation; the candidate is not `changed` by the quoted figure; both rows appear in `invoice_observations` with their attribution.
+9. A message whose first body names invoice `1001` and whose corrected body names `1002`, with a PDF saved after the correction: the PDF is a citable source, unassigned, linked to neither candidate.
 
 Workbooks:
 
-8. A mapped workbook: extractions with sheet and cell; roles and currency as mapped; a formula with a cached value read as its value; one with none `unevaluated`.
-9. Decimal separators: `4,500.00`, `$4,500.00`, `(120.00)`, `4500`; and `4.500,00` with a mapping that says `,`; `TBD` kept and `unparsed`. Each a decimal or marked; never a float.
-10. Overwrite, restart, remove: a workbook at one name gives a value; the same name overwritten with a changed cell, then a run; then the input removed. Both the old and the corrected citations open their kept copies and reproduce their values. The candidate is `changed` if they are totals that differ.
-11. An unmapped workbook: a source `unmapped`, nothing extracted, its kept copy made.
+10. A mapped workbook: extractions with sheet and cell; roles and currency as mapped; a formula with a cached value read as its value; one with none `unevaluated`.
+11. Decimal separators: `4,500.00`, `$4,500.00`, `(120.00)`, `4500`; and `4.500,00` with a mapping that says `,`; `TBD` kept and `unparsed`; `$100.00` with no currency setting is `unknown` and not compared. Each a decimal or marked; never a float.
+12. Overwrite, restart, remove: a workbook at one name gives a value; the same name overwritten with a changed cell, then a run; then the input removed. Both the old and the corrected citations open their kept copies and reproduce their values. The candidate is `changed` if they are totals that differ.
+13. An unmapped workbook: a source `unmapped`, nothing extracted, its kept copy made.
 
 Retries and snapshots:
 
-12. Run twice over the same inputs: zero new rows outside `runs`. Change `extraction_version`: new extractions beside the old.
-13. A snapshot opened read-only by a second process while a run writes the live file; a run interrupted before the pointer switch leaves `current` naming the previous, complete snapshot; one interrupted after it names the new one, which opens; pruning removes only older snapshots, only after the switch.
-14. `check` writes nothing: the database, snapshots and workbook copies byte for byte as before. Two runs at once: the second exits non-zero and writes nothing.
-15. Privacy: distinctive made-up vendors, amounts and file names appear in no printed output or log line.
-16. The adapter: the fixture implementation and a double of the PostgreSQL one return the same records for the same input, in the order the shared queries give.
+14. Run twice over the same inputs: zero new rows outside `runs`. Change `extraction_version`: new extractions beside the old.
+15. A snapshot opened read-only by a second process while a run writes the live file; a run interrupted before the pointer switch leaves `current` naming the previous, complete snapshot; one interrupted after it names the new one, which opens; pruning removes only older snapshots, only after the switch.
+16. `check` writes nothing: the database, snapshots and workbook copies byte for byte as before. Two runs at once: the second exits non-zero and writes nothing.
+17. Privacy: distinctive made-up vendors, amounts and file names appear in no printed output or log line.
+18. The adapter: the fixture implementation and a double of the PostgreSQL one return the same records for the same input, in the order the shared queries give.
 
 ## Gates
 
@@ -125,7 +132,7 @@ In `finance-evidence/`: `uv sync --frozen`, `uv run mypy --strict src`, `uv run 
 ## Still to be checked by the reviewer
 
 - once P1A exists: this program's PostgreSQL adapter against P1A's PostgreSQL 17 archive holding the fixtures, as `analytics_reader`, giving the same evidence as the fixture adapter
-- a restore of the evidence folder into a clean place, then every citation in the newest snapshot reopened
+- a restore of everything a citation can point at: the evidence folder, P1A's PostgreSQL archive and its PDF folder, into a clean place; then every citation in the newest snapshot reopened
 - with the owner's leave, one real run over one owner-chosen workbook copy into a throwaway folder, printing counts only
 
 ## When you finish
@@ -148,3 +155,12 @@ Revised on 2026-12-01 after review:
 - Snapshots are verified before the pointer switches and pruned only after.
 - Literal fixtures shared with P1A replace prose.
 - Tests: 16, up from 14.
+
+Revised again on 2026-12-01 after the second review:
+
+- Every mail figure is `authored`, `quoted` or `uncertain`, by the split now in `P1-shared-keys.md`; only authored figures can make a candidate `changed`. Test 8.
+- A PDF on a message whose revisions name different invoices stays unassigned. Test 9.
+- `$` needs a currency setting; workbooks are opened in both formula and value mode.
+- Snapshots publish `invoice_observations` for Claude's accuracy check against Oracle Fusion, which is outside this program.
+- The restore proof covers the mail archive and PDFs too.
+- Tests: 18.
