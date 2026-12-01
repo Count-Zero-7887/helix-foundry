@@ -14,7 +14,7 @@ function oneLine(text: string): string {
 
 export function documentPath(tree: Tree, start: number, id: number): string {
   const iso = utc(start);
-  return `${tree}/${iso.slice(0, 4)}/${iso.slice(5, 7)}/${iso.replace(/[:-]/g, "")}-c${id}${tree === "summaries" ? ".summary" : ""}.md`;
+  return `${tree}/${iso.slice(0, 4)}/${iso.slice(5, 7)}/${iso.replaceAll(":", "")}-c${id}${tree === "summaries" ? ".summary" : ""}.md`;
 }
 
 export function render(c: Conversation) {

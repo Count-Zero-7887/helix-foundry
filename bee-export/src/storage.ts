@@ -224,7 +224,7 @@ export function tidyCandidates(out: string): void {
 }
 
 const filePath =
-  /^(transcripts|summaries)\/(\d{4})\/(\d{2})\/(\d{4})(\d{2})\d{2}T\d{6}Z-c([1-9]\d*)(\.summary)?\.md$/;
+  /^(transcripts|summaries)\/(\d{4})\/(\d{2})\/(\d{4})-(\d{2})-\d{2}T\d{6}Z-c([1-9]\d*)(\.summary)?\.md$/;
 const digestPattern = /^[a-f0-9]{64}$/;
 
 function validatePath(path: string, id: number, tree: Tree): void {

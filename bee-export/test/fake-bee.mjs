@@ -31,6 +31,7 @@ if (command === "version" && args.join(" ") === "version --json") {
   (args.length === 5 || (args.length === 7 && args[5] === "--cursor"))
 ) {
   const cursor = args[6] ?? "first";
+  if (data.listDelay?.[cursor]) await setTimeout(data.listDelay[cursor]);
   if (!Object.hasOwn(data.pages, cursor)) {
     process.stderr.write("distinctive side-channel text\n");
     process.exitCode = 17;

@@ -211,7 +211,12 @@ async function collect(
       storage.save();
     } catch (error) {
       if (!(error instanceof ExportError)) throw error;
-      if (cursor !== null && error instanceof BeeCallError) dropPass = true;
+      if (
+        cursor !== null &&
+        error instanceof BeeCallError &&
+        error.exitCode !== null
+      )
+        dropPass = true;
       failures.push(error.message);
       break;
     }

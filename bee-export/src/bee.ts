@@ -136,7 +136,14 @@ function parseConversation(
   };
 }
 
-export class BeeCallError extends ExportError {}
+export class BeeCallError extends ExportError {
+  readonly exitCode: number | null;
+
+  constructor(message: string, exitCode: number | null) {
+    super(message);
+    this.exitCode = exitCode;
+  }
+}
 
 export class Bee {
   readonly executable: string;
@@ -157,14 +164,18 @@ export class Bee {
       });
       return result.stdout;
     } catch (error) {
-      const failure = error as NodeJS.ErrnoException & { signal?: string };
+      const failure = error as {
+        code?: number | string;
+        signal?: string | null;
+      };
+      const exitCode = typeof failure.code === "number" ? failure.code : null;
       const reason =
-        typeof failure.code === "number"
-          ? `exit ${failure.code}`
+        exitCode !== null
+          ? `exit ${exitCode}`
           : failure.signal
             ? "interrupted or timed out"
             : "could not be completed";
-      throw new BeeCallError(`Bee ${command} failed (${reason}).`);
+      throw new BeeCallError(`Bee ${command} failed (${reason}).`, exitCode);
     }
   }
 

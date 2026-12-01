@@ -256,6 +256,10 @@ test("6–8: exact transcript, file modes, read-only repeat and edit", (t) => {
   ok(f.run(), /transcripts: 3 written/);
   const first = f.files()[0]!;
   assert.equal(
+    first,
+    join(f.out, "transcripts", "2026", "01", "2026-01-15T090001Z-c1.md"),
+  );
+  assert.equal(
     readFileSync(first, "utf8"),
     "# Conversation 1\n\nStarted: 2026-01-15T09:00:01Z\nEnded: 2026-01-15T09:30:00Z\n" +
       "Recorded by a wearable microphone and transcribed by a machine. Speaker labels and names can be wrong.\n\n" +
@@ -315,16 +319,36 @@ test("9–11: fetch and page budgets resume, cursor rejection resets, setting ch
     third: list([5, 6, 7]),
   };
   f.fake(data);
+  const pageCallsStart = f.commands().length;
   ok(f.run(), /More pages remain/);
+
+  const savedBeforeTimeout = f.saved();
+  const filesBeforeTimeout = f.snapshot();
+  f.settings({ max_pages: 1, timeout_ms: 1000 });
+  f.fake({ ...data, listDelay: { second: 3500 } });
+  failed(f.run(), /list failed \(interrupted or timed out\)/);
+  assert.equal(f.saved(), savedBeforeTimeout);
+  assert.deepEqual(f.snapshot(), filesBeforeTimeout);
+
+  f.settings({ max_pages: 1 });
+  f.fake(data);
   ok(f.run(), /More pages remain/);
   ok(f.run(), /Result: complete/);
   assert.deepEqual(
     f
       .commands()
       .filter((command) => command[1] === "list")
-      .slice(-3)
+      .slice(-4)
       .map((c) => c[6]),
-    [undefined, "second", "third"],
+    [undefined, "second", "second", "third"],
+  );
+  assert.deepEqual(
+    f
+      .commands()
+      .slice(pageCallsStart)
+      .filter((c) => c[1] === "get")
+      .map((c) => c[2]),
+    ids.map(String),
   );
   ok(f.run(), /Result: partial/);
   f.fake(fixture(ids));
@@ -332,18 +356,50 @@ test("9–11: fetch and page budgets resume, cursor rejection resets, setting ch
   ok(f.run(), /Result: complete/);
 
   const g = setup(t, [1, 2]);
-  g.settings({ max_fetches: 1 });
+  const scope = fixture([1, 2]);
+  const aStart = Date.UTC(2026, 0, 17, 9);
+  const a = conversation(1, {
+    start_time: aStart,
+    end_time: aStart + 30 * 60 * 1000,
+    updated_at: aStart + 30 * 60 * 1000,
+    transcriptions: [
+      {
+        id: 1,
+        realtime: false,
+        utterances: [utterance(1, "A's speech", aStart + 5000)],
+      },
+    ],
+  });
+  scope.details[1] = { conversation: a };
+  const aEntry = {
+    id: a.id,
+    start_time: a.start_time,
+    end_time: a.end_time,
+    state: a.state,
+  };
+  scope.pages = {
+    first: { conversations: [aEntry], next_cursor: "last" },
+    last: list([2]),
+  };
+  g.fake(scope);
+  g.settings({ max_pages: 1, max_fetches: 1 });
   ok(g.run(), /Result: partial/);
-  g.settings({ max_fetches: 1, summaries: true });
+  g.settings({ max_pages: 1, max_fetches: 1, summaries: true });
   ok(g.run(), /Result: partial/);
   ok(g.run(), /Result: complete/);
   assert.equal(g.files("summaries").length, 2);
   const before = g.snapshot();
-  const reversal = fixture([1, 2]);
-  reversal.pages = { first: list([1], "last"), last: list([2]) };
-  g.fake(reversal);
+
+  // The narrower pass sees B first, outside the new window, then stops before reaching A.
+  g.fake({
+    ...scope,
+    pages: {
+      first: list([2], "last"),
+      last: { conversations: [aEntry], next_cursor: null },
+    },
+  });
   g.settings({ since: "2026-01-16", max_pages: 1, summaries: true });
-  ok(g.run(), /Result: partial/);
+  ok(g.run(), /Eligible: 0\nSkipped before since: 1[\s\S]*Result: partial/);
   assert.deepEqual(g.snapshot(), before);
   g.settings({ max_pages: 1, summaries: true });
   ok(g.run(), /Result: partial/);
@@ -354,6 +410,14 @@ test("9–11: fetch and page budgets resume, cursor rejection resets, setting ch
 test("12, 18–22: rendering, fallbacks, duplicate transcriptions, time and ordering", (t) => {
   const f = setup(t, [1, 2, 3, 4]);
   const d = fixture([1, 2, 3, 4]);
+  const listPage = list([1, 2, 3, 4]);
+  d.pages.first = {
+    ...listPage,
+    conversations: [
+      { ...listPage.conversations[0]!, end_time: null },
+      ...listPage.conversations.slice(1),
+    ],
+  };
   const transcription = (
     id: number,
     utterances: unknown[],
