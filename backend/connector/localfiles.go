@@ -282,9 +282,7 @@ func (k *localFilesKind) Discover(ctx context.Context, src Source) (Discovery, e
 	for _, feed := range reports {
 		warnings = append(warnings, localDryFeedLine(feed))
 	}
-	for _, stop := range stops {
-		warnings = append(warnings, stop)
-	}
+	warnings = append(warnings, stops...)
 	return Discovery{Tables: []Table{localFilesTableSpec()}, Warnings: warnings}, nil
 }
 
