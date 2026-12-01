@@ -15,3 +15,12 @@ tests/unit/__fixtures__/event-render
 backend
 # The helper's build
 agent-host/dist
+
+# The two Phase 1 briefs share these exact fixture and contract bytes.
+plans/tasks/p1-fixtures/
+plans/tasks/P1-shared-keys.md
+
+# Third-party packages installed by the finance evidence test suite.
+finance-evidence/.venv/
+finance-evidence/.mypy_cache/
+finance-evidence/.pytest_cache/

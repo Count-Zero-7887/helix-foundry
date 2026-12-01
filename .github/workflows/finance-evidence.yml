@@ -1,0 +1,33 @@
+name: Finance evidence
+on:
+  push:
+    paths:
+      - finance-evidence/**
+      - plans/tasks/p1-fixtures/**
+      - .github/workflows/finance-evidence.yml
+  pull_request:
+    paths:
+      - finance-evidence/**
+      - plans/tasks/p1-fixtures/**
+      - .github/workflows/finance-evidence.yml
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+defaults:
+  run:
+    working-directory: finance-evidence
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install uv in a dedicated environment
+        run: |
+          python3 -m venv "$RUNNER_TEMP/evidence-tools"
+          "$RUNNER_TEMP/evidence-tools/bin/pip" install uv==0.11.7
+          echo "$RUNNER_TEMP/evidence-tools/bin" >> "$GITHUB_PATH"
+      - run: uv sync --frozen --python 3.12
+      - run: uv run --frozen mypy --strict src
+      - run: uv run --frozen pytest

@@ -1,6 +1,6 @@
 # P1B. Finance evidence database, in DuckDB
 
-**Status:** revised twice after review, and waiting for a look at the second revision. Not ready to start. **Size:** medium. **Targets:** `release-0.1`. **Order:** parallel with P1A. Both follow `plans/tasks/P1-shared-keys.md` and use `plans/tasks/p1-fixtures/`, which are part of this brief.
+**Status:** implemented for review. **Size:** medium. **Targets:** `release-0.1`. **Order:** parallel with P1A. Both follow `plans/tasks/P1-shared-keys.md` and use `plans/tasks/p1-fixtures/`, which are part of this brief.
 
 ## Why
 
@@ -53,14 +53,14 @@ A candidate is one invoice: a normalised vendor and a normalised invoice number,
 
 One file, `evidence.duckdb`, with **one writer**: this program, holding the file only while it runs. Names below are required; types and extra columns are the builder's.
 
-| Table | One row per | Holds |
-|---|---|---|
-| `sources` | source | its reference without locator, kind, `file_sha256` or body observation, kept-copy path for workbooks, state (`extracted`, `unextracted`, `unmapped`, `failed`), first seen |
-| `extractions` | extracted value | `extraction_id`, the full reference, field, role, raw text, parsed value, currency, state, `extraction_version`, `candidate_id` or `unassigned` |
-| `candidates` | invoice | `candidate_id` from the normalised vendor and number, state `pending` or `changed` |
-| `candidate_sources` | link | candidate, source, link kind (`extraction`, `same_message`) |
-| `invoice_observations` | linked amount | as described above |
-| `runs` | run | start, end, counts, outcome |
+| Table                  | One row per     | Holds                                                                                                                                                                      |
+| ---------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sources`              | source          | its reference without locator, kind, `file_sha256` or body observation, kept-copy path for workbooks, state (`extracted`, `unextracted`, `unmapped`, `failed`), first seen |
+| `extractions`          | extracted value | `extraction_id`, the full reference, field, role, raw text, parsed value, currency, state, `extraction_version`, `candidate_id` or `unassigned`                            |
+| `candidates`           | invoice         | `candidate_id` from the normalised vendor and number, state `pending` or `changed`                                                                                         |
+| `candidate_sources`    | link            | candidate, source, link kind (`extraction`, `same_message`)                                                                                                                |
+| `invoice_observations` | linked amount   | as described above                                                                                                                                                         |
+| `runs`                 | run             | start, end, counts, outcome                                                                                                                                                |
 
 **Retries.** Running again over the same bytes with the same `extraction_version` adds no row to `sources`, `extractions`, `candidates` or `candidate_sources`; only `runs` gains one.
 
