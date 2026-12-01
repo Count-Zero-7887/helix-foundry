@@ -21,7 +21,7 @@ import { readFileSync } from "node:fs";
 import { columnsOf, textFieldProblem } from "../event-pieces";
 import { textPdf } from "../pdf-text";
 import { PEOPLE, PEOPLE_COLUMNS } from "../fixtures/sales-graph";
-import { config, onReset } from "../state";
+import { config, LOCAL_TOKEN, onReset } from "../state";
 import { layout, type Listed } from "./data-files";
 
 // The mock's stand-ins for the WFE's connector kinds
@@ -141,6 +141,9 @@ export const kinds: MockKind[] = [
   { name: "attio", displayName: "Attio", requiresPro: false },
   { name: "postgres", displayName: "PostgreSQL", requiresPro: true },
   { name: "mysql", displayName: "MySQL", requiresPro: true },
+  ...(LOCAL_TOKEN
+    ? [{ name: "duckdb" as const, displayName: "DuckDB", requiresPro: false }]
+    : []),
   { name: "s3", displayName: "Amazon S3", requiresPro: true },
   { name: "local_files", displayName: "Local files", requiresPro: false },
   { name: "events", displayName: "API source", requiresPro: false },
@@ -2804,6 +2807,25 @@ function dbTable(t: DbTable, kind: "postgres" | "mysql"): ConnectorTable {
 const PRIVATE_HOST =
   /^(localhost|.*\.localhost|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|0\.|\[?::1\]?$|\[?f[cd])/i;
 
+// The local mock publishes these two synthetic DuckDB tables under "demo".
+const duckTables: SyncedSnapshot[] = [
+  {
+    name: "accounts",
+    columns: [{ name: "id", type: "BIGINT" }],
+    primaryKey: ["id"],
+    rows: 2,
+  },
+  {
+    name: "invoices",
+    columns: [
+      { name: "invoice_id", type: "VARCHAR" },
+      { name: "amount_cents", type: "BIGINT" },
+    ],
+    primaryKey: ["invoice_id"],
+    rows: 3,
+  },
+];
+
 function prepareDatabase(
   kind: "postgres" | "mysql",
   c: DatabaseConnectorConfig,
@@ -3787,6 +3809,24 @@ export function prepare(
         workspaceId,
       };
     }
+    case "duckdb": {
+      const source = String(raw.source || "").trim();
+      if (!source) return invalid("enter the DuckDB source alias");
+      if (source !== "demo")
+        return refused("DuckDB source alias is unavailable");
+      const tables = raw.tables ?? [];
+      if (
+        !Array.isArray(tables) ||
+        tables.some((name) => !duckTables.some((t) => t.name === name))
+      )
+        return invalid("choose tables published by this DuckDB source");
+      return {
+        kind,
+        settings: { duckdb: { source, tables } },
+        secret: "",
+        workspaceId,
+      };
+    }
     case "postgres":
     case "mysql": {
       const s = prepareDatabase(kind, raw);
@@ -3837,6 +3877,13 @@ export function discover(
 ): { discovery: ConnectorDiscovery; settings: ConnectorConfig } | SourceError {
   const s = src.settings;
   if ("s3" in s) return discoverS3(src, s.s3);
+  if ("duckdb" in s) {
+    const selected = s.duckdb.tables || [];
+    const tables = duckTables.filter(
+      (t) => !selected.length || selected.includes(t.name),
+    );
+    return { discovery: { tables }, settings: s };
+  }
   if ("localFiles" in s) {
     const feeds = s.localFiles.feeds || [];
     const feed = feeds[0]?.name || "notes";
@@ -4124,7 +4171,12 @@ export function discover(
 }
 
 export function hint(src: Source) {
-  if (src.kind === "events" || src.kind === "local_files") return "";
+  if (
+    src.kind === "events" ||
+    src.kind === "local_files" ||
+    src.kind === "duckdb"
+  )
+    return "";
   // The key's service account and its key id's last four characters.
   if (src.kind === "google") {
     const k = serviceAccount(src.secret);
@@ -4163,6 +4215,8 @@ export function syncTables(src: Source): SyncedSnapshot[] | string {
   if ("code" in found) return found.message;
   const s = src.settings;
   if ("s3" in s) return syncS3(s.s3, found.discovery);
+  if ("duckdb" in s)
+    return duckTables.filter((t) => s.duckdb.tables?.includes(t.name));
   if ("localFiles" in s)
     return [
       {

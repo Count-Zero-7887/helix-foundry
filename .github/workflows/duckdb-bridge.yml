@@ -1,0 +1,23 @@
+name: DuckDB bridge
+on:
+  push:
+    paths:
+      - duckdb-bridge/**
+      - .github/workflows/duckdb-bridge.yml
+  pull_request:
+    paths:
+      - duckdb-bridge/**
+      - .github/workflows/duckdb-bridge.yml
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: duckdb-bridge
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: python3 -m venv .venv
+      - run: .venv/bin/python -m pip install -r requirements.txt
+      - run: .venv/bin/python -m unittest -v

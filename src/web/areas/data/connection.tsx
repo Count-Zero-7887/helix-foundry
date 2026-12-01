@@ -119,7 +119,7 @@ function details(
   const config = c.config,
     items: KeyValueItem[] = [
       { label: "Connector", value: connectorLabel(c.kind) },
-      ...(c.kind === "local_files"
+      ...(c.kind === "local_files" || c.kind === "duckdb"
         ? []
         : [
             c.account
@@ -276,6 +276,11 @@ function details(
       },
     );
   }
+  if (config && "duckdb" in config)
+    items.push(
+      { label: "Database alias", value: config.duckdb.source, mono: true },
+      { label: "Tables", value: config.duckdb.tables?.join(", ") },
+    );
   const d =
     config && "postgres" in config
       ? config.postgres

@@ -520,7 +520,7 @@ describe.skipIf(!compose)("local/compose.yaml's foundry", () => {
     expect(services.helix.image).toBe("helix-foundry/helix:local");
   });
 
-  it("passes the secrets directory, the API keys and the AI default, nothing else", () => {
+  it("passes Foundry its secrets directory, API keys, optional DuckDB bridge and AI defaults", () => {
     const { services } = composed(SECRETS);
     const foundry = services.foundry;
     const environment = foundry.environment as Record<string, string>;
@@ -531,6 +531,8 @@ describe.skipIf(!compose)("local/compose.yaml's foundry", () => {
     ).toEqual([
       "ANTHROPIC_API_KEY",
       "HELIX_DB_DSN",
+      "HELIX_FOUNDRY_DUCKDB_BRIDGE_TOKEN",
+      "HELIX_FOUNDRY_DUCKDB_BRIDGE_URL",
       "HELIX_LOCAL__MCP_PORT",
       "HELIX_LOCAL__SECRETS_DIR",
       "HELIX_LOCAL__SITE_ORIGIN",
@@ -545,6 +547,8 @@ describe.skipIf(!compose)("local/compose.yaml's foundry", () => {
       HELIX_DB_DSN:
         "helix@tcp(mysql:3306)/helix?parseTime=true&multiStatements=true",
       HELIX_LOCAL__SECRETS_DIR: "/secrets",
+      HELIX_FOUNDRY_DUCKDB_BRIDGE_URL: "",
+      HELIX_FOUNDRY_DUCKDB_BRIDGE_TOKEN: "",
     });
     expect(foundry.network_mode).toBe("service:pod");
     expect(foundry.healthcheck.test).toEqual([
@@ -555,6 +559,21 @@ describe.skipIf(!compose)("local/compose.yaml's foundry", () => {
     ]);
     expect(services.site.depends_on.foundry.condition).toBe("service_healthy");
     expect(services.site.environment.HELIX_WFE_ORIGIN).toBe("http://pod:8081");
+  });
+
+  it("gives the configured DuckDB bridge credentials only to Foundry", () => {
+    const bridge = {
+      HELIX_FOUNDRY_DUCKDB_BRIDGE_URL: "http://host.docker.internal:8591",
+      HELIX_FOUNDRY_DUCKDB_BRIDGE_TOKEN: "test-token",
+    };
+    const { services } = composed({ ...SECRETS, ...bridge });
+    expect(services.foundry.environment).toMatchObject(bridge);
+    for (const [name, service] of Object.entries(services)) {
+      if (name === "foundry") continue;
+      expect(service.environment || {}).not.toHaveProperty(
+        "HELIX_FOUNDRY_DUCKDB_BRIDGE_TOKEN",
+      );
+    }
   });
 
   // The MCP, HTTP Ask and Founder's helper reach foundry on this

@@ -312,6 +312,7 @@ describe("the /papi BFF", () => {
             "content-type": "application/json",
             "set-cookie": "evil=1",
             "access-control-allow-origin": "*",
+            "x-foundry-generation-table-limit": "999",
           },
         }),
     );
@@ -324,6 +325,7 @@ describe("the /papi BFF", () => {
     );
     expect(res.headers.get("set-cookie")).toBeNull();
     expect(res.headers.get("access-control-allow-origin")).toBeNull();
+    expect(res.headers.get("x-foundry-generation-table-limit")).toBeNull();
     expect(res.headers.get("content-type")).toBe("application/json");
   });
 

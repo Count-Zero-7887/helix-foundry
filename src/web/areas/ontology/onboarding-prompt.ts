@@ -62,6 +62,7 @@ export type OnboardingWorkspace = {
 
 export type OnboardingPromptInput = {
   local?: boolean;
+  maxTables?: number;
   // Foundry's origin: "https://foundry.helix-db.com".
   origin: string;
   // The Helix MCP's URL, for the commands that add it.

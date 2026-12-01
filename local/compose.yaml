@@ -125,6 +125,9 @@ services:
       # The port pod publishes foundry's REST listener on here: the
       # Assistant's helper's pair command names it.
       HELIX_LOCAL__MCP_PORT: ${FOUNDRY_MCP_PORT:-8081}
+      # The SQL bridge runs on the host. Both settings are required for DuckDB.
+      HELIX_FOUNDRY_DUCKDB_BRIDGE_URL: ${HELIX_FOUNDRY_DUCKDB_BRIDGE_URL:-}
+      HELIX_FOUNDRY_DUCKDB_BRIDGE_TOKEN: ${HELIX_FOUNDRY_DUCKDB_BRIDGE_TOKEN:-}
       # The install's AI provider, when FOUNDRY_AI_PROVIDER names one (in
       # this shell or local/.env; local/.env.example): drafts, document reads
       # and questions run on it until an owner chooses another in Settings ›

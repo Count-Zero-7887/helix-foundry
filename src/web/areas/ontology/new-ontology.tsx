@@ -1,3 +1,4 @@
+import { useGenerationTableLimit } from "./table-limit";
 import { useDraftRuntime } from "./draft-runtime";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -190,6 +191,7 @@ export const forgetNewOntology = (ws: string) => {
 };
 
 export function NewOntologyPage() {
+  const maxTables = useGenerationTableLimit();
   const { id, slug, role, onboarding, name: workspace } = useWorkspace(),
     navigate = useNavigate(),
     qc = useQueryClient(),
@@ -306,6 +308,7 @@ export function NewOntologyPage() {
       goal,
     },
     facts = {
+      maxTables,
       databases: choices,
       projects: databases.data?.map((p) => p.project),
       connectors: connectors.data?.connectors?.filter(

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { localConfig } from "@/server/config";
 import { createCsrfToken, verifyCsrfToken } from "@/server/csrf";
 import { handleLocalPapiRequest } from "@/server/local";
+import { GENERATION_TABLE_LIMIT_HEADER } from "@/shared/ontology-limits";
 
 // /papi in a local build: only the configured loopback host, every request
 // the owner's, forwarded with the shared token under the hosted site's checks.
@@ -49,6 +50,28 @@ const csrfFor = (token: string) => ({
 });
 
 describe("local /papi", () => {
+  it("supplies the install's runtime limit on authenticated whoami only", async () => {
+    vi.stubEnv("HELIX_FOUNDRY__ONTOLOGY__MAX_TABLES", "200");
+    try {
+      const { res } = await call("/v1/whoami", {}, () =>
+        Response.json(
+          { ok: true },
+          {
+            headers: { [GENERATION_TABLE_LIMIT_HEADER]: "999" },
+          },
+        ),
+      );
+      expect(res.headers.get(GENERATION_TABLE_LIMIT_HEADER)).toBe("200");
+      expect(await res.json()).toEqual({ ok: true });
+      const refused = await call("/v1/whoami", { host: "another.test" });
+      expect(refused.res.headers.get(GENERATION_TABLE_LIMIT_HEADER)).toBeNull();
+      const other = await call("/v1/workspaces");
+      expect(other.res.headers.get(GENERATION_TABLE_LIMIT_HEADER)).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("forwards an allowlisted call with the shared token", async () => {
     const { res, upstream } = await call("/v1/whoami");
     expect(res.status).toBe(200);

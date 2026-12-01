@@ -181,6 +181,10 @@ After a few questions, the site asks once whether you'd like to star helixdb/hel
 
 Foundry connects from inside Docker: a database on this machine is `host.docker.internal`. Private addresses are allowed.
 
+For DuckDB, run the host SQL bridge with a private token and a configuration naming the databases and tables to publish. A standalone DuckDB source opens read-only. For Sibyl, the bridge runs SQL through the Mac app's owner-only socket, so Sibyl can keep its database open for normal work. [DuckDB bridge setup](../duckdb-bridge/README.md)
+
+Set `HELIX_FOUNDRY_DUCKDB_BRIDGE_URL` and `HELIX_FOUNDRY_DUCKDB_BRIDGE_TOKEN` in `local/.env` and run `docker compose up -d --wait`. In **Data → Connections**, add a **DuckDB** connection, enter the configured source name, select the published tables you need, and sync. Each refresh reads the selected tables again.
+
 ## Source mounts (local files)
 
 Off by default. An optional Compose override mounts chosen host folders into the `foundry` service, read-only, each at `/sources/<name>`. The local-files connector reads those paths; without this override it has nothing under `/sources` to see.
@@ -369,6 +373,8 @@ Each CLI keeps a thread's session on this computer (Claude Code under `~/.claude
 In a local workspace, an owner can choose **Generate → Draft model → ChatGPT via paired helper**. Pair the helper from this release, confirm Codex in **Settings → AI models**, and keep it running. The model selection applies to this generation and its follow-up questions. Each new generation starts with **Workspace default**.
 
 Choose the source connectors and document sets for the run. The goal, table fields and rows, file names, document text, draft, and any answers you submit can be sent to ChatGPT. The helper uses your signed-in Codex CLI and your ChatGPT plan limits. Foundry runs the ontology tools, checks mappings, and loads the resulting graph through its usual workflow. Ask, document ingestion, and the general workspace AI setting keep their own model configuration.
+
+A local installation allows 50 tables per generation by default. To support a larger source selection, set `HELIX_FOUNDRY__ONTOLOGY__MAX_TABLES` to the same positive integer in the Compose environments of both `site` and `foundry`, then recreate those two services. The selection screen reads the site's value and the API enforces the backend's value. For example, setting both to `200` lets a single design run draw on up to 200 synced tables and table files in total.
 
 ## Ask over HTTP
 

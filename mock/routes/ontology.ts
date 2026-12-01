@@ -1,3 +1,4 @@
+import { generationTableLimit } from "../../src/shared/ontology-limits";
 import type {
   AgentDraftQuestion,
   AgentBundleDefinition,
@@ -134,7 +135,6 @@ type Knobs = {
 };
 const knobs = config as typeof config & Knobs;
 const STEP_MS = 1500,
-  MAX_TABLES = 50,
   MAX_SETS = 20,
   MAX_GOAL = 2000,
   ANSWER_DAYS = 7,
@@ -1295,10 +1295,14 @@ export const ontologyRoutes: MockRoute[] = [
           "FAILED_PRECONDITION",
           "connect your data or upload documents first: a generation reads at least one synced table, one CSV, TSV, JSON, JSONL or Parquet file that has been read, or one document set holding Markdown, MDX, text, a WebVTT transcript or a PDF whose text has been read",
         );
-      if (count > MAX_TABLES)
+      const maxTables = generationTableLimit(
+        !!process.env.MOCK_LOCAL_TOKEN,
+        process.env.HELIX_FOUNDRY__ONTOLOGY__MAX_TABLES,
+      );
+      if (maxTables > 0 && count > maxTables)
         return fail(
           "INVALID_ARGUMENT",
-          `these connectors and sets have ${count} tables (${tables.length} synced, ${documents.length} files) and one generation covers at most ${MAX_TABLES}; choose fewer connectors or sets`,
+          `these connectors and sets have ${count} tables (${tables.length} synced, ${documents.length} files) and one generation covers at most ${maxTables}; choose fewer connectors or sets`,
         );
       const createdAt = now();
       const g: StoredGeneration = {

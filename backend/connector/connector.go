@@ -382,6 +382,10 @@ func NewCatalog(endpoints Endpoints, guard Guard, s3 S3Options, pushed EventsOpt
 func KindNames() []string {
 	var names []string
 	for _, k := range NewCatalog(Endpoints{}, Guard{}, S3Options{}, EventsOptions{}).Kinds() {
+		// The standalone plan may name DuckDB even while its host bridge is off.
+		if k.Name() == "events" {
+			names = append(names, "duckdb")
+		}
 		names = append(names, k.Name())
 	}
 	return names

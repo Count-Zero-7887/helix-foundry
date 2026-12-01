@@ -129,6 +129,9 @@ func (s *Service) CreateConnector(ctx context.Context, req *foundryv1.CreateConn
 		return s.createSlackAppConnector(ctx, catalog, req.GetWorkspaceId(), name, int(req.GetConfig().GetSlack().GetHistoryDays()),
 			int(app.GetNoticeVersion()))
 	}
+	if err := checkDuckDBSelection(req.GetConfig()); err != nil {
+		return nil, err
+	}
 	settings, discovery, err := s.testSource(ctx, req.GetWorkspaceId(), kind, src)
 	if err != nil {
 		return nil, err
@@ -255,6 +258,9 @@ func (s *Service) UpdateConnector(ctx context.Context, req *foundryv1.UpdateConn
 		}
 		if kind.Name() != current.Kind {
 			return nil, status.Error(codes.InvalidArgument, "a connector's kind cannot change; create a new connector")
+		}
+		if err := checkDuckDBSelection(req.GetConfig()); err != nil {
+			return nil, err
 		}
 		kept := false
 		switch {
@@ -655,6 +661,8 @@ func sourceFromProto(catalog *connector.Catalog, cfg *foundryv1.ConnectorConfig)
 		name, settings, secret = "postgres", databaseSettings(k.Postgres), k.Postgres.GetPassword()
 	case *foundryv1.ConnectorConfig_Mysql:
 		name, settings, secret = "mysql", databaseSettings(k.Mysql), k.Mysql.GetPassword()
+	case *foundryv1.ConnectorConfig_Duckdb:
+		name, settings, secretless = "duckdb", connector.DuckDBSettings{Source: k.Duckdb.GetSource(), Tables: k.Duckdb.GetTables()}, true
 	case *foundryv1.ConnectorConfig_S3:
 		c := k.S3
 		s3 := connector.S3Settings{Bucket: c.GetBucket(), Prefix: c.GetPrefix(), Region: c.GetRegion(), Tables: c.GetTables()}
@@ -701,6 +709,15 @@ func sourceFromProto(catalog *connector.Catalog, cfg *foundryv1.ConnectorConfig)
 		return nil, connector.Source{}, false, status.Errorf(codes.InvalidArgument, "connector kind %q is not available", name)
 	}
 	return kind, connector.Source{Settings: raw, Secret: secret}, secretless, nil
+}
+
+// Discovery can list every published table, but a persisted sync always has
+// an explicit selection. Publishing another table must not expand its access.
+func checkDuckDBSelection(cfg *foundryv1.ConnectorConfig) error {
+	if d := cfg.GetDuckdb(); d != nil && len(d.GetTables()) == 0 {
+		return status.Error(codes.InvalidArgument, "select at least one DuckDB table before saving this connection")
+	}
+	return nil
 }
 
 func databaseSettings(c *foundryv1.DatabaseConnectorConfig) connector.DatabaseSettings {
@@ -786,6 +803,14 @@ func configToProto(kind string, settings json.RawMessage) (*foundryv1.ConnectorC
 		}}}, nil
 	case "attio":
 		return &foundryv1.ConnectorConfig{Kind: &foundryv1.ConnectorConfig_Attio{Attio: &foundryv1.AttioConnectorConfig{}}}, nil
+	case "duckdb":
+		var d connector.DuckDBSettings
+		if err := json.Unmarshal(settings, &d); err != nil {
+			return nil, err
+		}
+		return &foundryv1.ConnectorConfig{Kind: &foundryv1.ConnectorConfig_Duckdb{Duckdb: &foundryv1.DuckDBConnectorConfig{
+			Source: d.Source, Tables: d.Tables,
+		}}}, nil
 	case "postgres", "mysql":
 		var d connector.DatabaseSettings
 		if err := json.Unmarshal(settings, &d); err != nil {

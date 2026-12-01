@@ -550,6 +550,7 @@ export type ConnectorKindName =
   | "attio"
   | "postgres"
   | "mysql"
+  | "duckdb"
   | "s3"
   | "local_files"
   | "events";
@@ -846,9 +847,16 @@ export type ConnectorConfig =
   | { attio: AttioConnectorConfig }
   | { postgres: DatabaseConnectorConfig }
   | { mysql: DatabaseConnectorConfig }
+  | { duckdb: DuckDBConnectorConfig }
   | { s3: S3ConnectorConfig }
   | { localFiles: LocalFilesConnectorConfig }
   | { events: EventsConnectorConfig };
+
+/** v1DuckDBConnectorConfig. Test with a source alias to discover its tables. */
+export type DuckDBConnectorConfig = {
+  source: string;
+  tables?: string[];
+};
 
 /** v1ConnectorColumn. App connectors (Stripe, PostHog…) have names only. */
 export type ConnectorColumn = {

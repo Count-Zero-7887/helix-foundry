@@ -690,6 +690,7 @@ function responseConfig(
       },
     };
   }
+  if ("duckdb" in settings) return settings;
   const kind = "postgres" in settings ? "postgres" : "mysql",
     d = "postgres" in settings ? settings.postgres : settings.mysql;
   const db = {
@@ -1222,6 +1223,8 @@ export const dataRoutes: MockRoute[] = [
       if (typeof name !== "string") return name;
       if (req.body?.config?.slack?.helixApp)
         return createSlackApp(req.params.workspaceId!, name, req.body.config);
+      if (req.body?.config?.duckdb && !req.body.config.duckdb.tables?.length)
+        return fail("INVALID_ARGUMENT", "select at least one DuckDB table");
       const tested = testSource(req.params.workspaceId!, req.body?.config);
       if ("status" in tested) return tested;
       const refused =
@@ -1394,12 +1397,14 @@ export const dataRoutes: MockRoute[] = [
         } else {
           const part = config[c.kind] || (config[c.kind] = {});
           let kept = false;
+          if (c.kind === "duckdb" && !part.tables?.length)
+            return fail("INVALID_ARGUMENT", "select at least one DuckDB table");
           // S3 keeps it only in key mode: a role stores no secret, so moving
           // to one drops the old key.
           if (c.kind === "s3") {
             if (part.keys && !part.keys.secretAccessKey)
               part.keys.secretAccessKey = c.source.secret;
-          } else {
+          } else if (c.kind !== "duckdb") {
             const field =
               c.kind === "postgres" || c.kind === "mysql"
                 ? "password"

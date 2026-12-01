@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { generationTableLimit } from "@/shared/ontology-limits";
 import type {
   Connector,
   FoundryDocument,
@@ -327,6 +328,51 @@ describe("newOntologyWizard", () => {
     expect(
       state({ connectorIds: new Set(["c1"]) }, { connectors: wide }, "sources"),
     ).toEqual({ kind: "ready", summary: `Stripe: ${MAX_TABLES} tables` });
+  });
+
+  it("uses the local API table limit, including table files at the boundary", () => {
+    const withFile = { setIds: new Set(["g"]) };
+    const sources = {
+      maxTables: generationTableLimit(true, "200"),
+      sets: [set("g", "General")],
+      documents: [doc("f", "g", "text/csv", "READY")],
+    };
+    const at = (tables: number, maxTables = sources.maxTables) =>
+      state(
+        withFile,
+        { ...sources, maxTables, connectors: [synced("c", "Finance", tables)] },
+        "sources",
+      );
+    expect(at(199).kind).toBe("ready");
+    expect(at(200)).toMatchObject({
+      kind: "blocked",
+      reason: expect.stringContaining("at most 200 tables"),
+    });
+    expect(at(200, generationTableLimit(true, "0")).kind).toBe("ready");
+    expect(at(50, generationTableLimit(false, "200")).kind).toBe("blocked");
+  });
+
+  it("reads Go integer configuration, including the distinction between absent and empty", () => {
+    expect(generationTableLimit(true)).toBe(50);
+    expect(generationTableLimit(true, "")).toBe(0);
+    expect(generationTableLimit(false, "")).toBe(50);
+    expect(generationTableLimit(true, "-2")).toBe(0);
+    expect(generationTableLimit(true, "0100")).toBe(64);
+    for (const value of ["0xC8", "+0o_310", "0b1100_1000", "2_0_0"])
+      expect(generationTableLimit(true, value)).toBe(200);
+    expect(generationTableLimit(true, "9007199254740992")).toBe(
+      Number.MAX_SAFE_INTEGER,
+    );
+    for (const invalid of [
+      "1e2",
+      "3.5",
+      "abc",
+      "08",
+      " 200",
+      "200\n",
+      "9223372036854775808",
+    ])
+      expect(generationTableLimit(true, invalid)).toBe(50);
   });
 
   it("names a few connectors, then counts the rest", () => {

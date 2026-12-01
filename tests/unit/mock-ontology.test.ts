@@ -175,6 +175,23 @@ describe("mock ontology versions", () => {
 });
 
 describe("mock ontology generations", () => {
+  it("enforces a local install's configured table limit and keeps the hosted default", async () => {
+    const body = { connectorIds: ["conn_acme_stripe"] };
+    try {
+      vi.stubEnv("MOCK_LOCAL_TOKEN", "mock-local-owner");
+      vi.stubEnv("HELIX_FOUNDRY__ONTOLOGY__MAX_TABLES", "14");
+      const rejected = await call("POST", `${ws}:generate`, body);
+      expect(rejected.body.message).toContain(
+        "one generation covers at most 14",
+      );
+      vi.stubEnv("MOCK_LOCAL_TOKEN", "");
+      const accepted = await call("POST", `${ws}:generate`, body);
+      expect(accepted.body.generation.tables).toHaveLength(15);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("drafts a new version: queued, running, then succeeded", async () => {
     const started = await call("POST", `${ws}:generate`, {
       goal: "  Billing health  ",

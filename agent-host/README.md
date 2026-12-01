@@ -54,6 +54,8 @@ On a Foundry build with subscription generation, choosing **My ChatGPT subscript
 
 Drafts use a separate polling slot. The helper checks the account, OpenAI endpoint, disabled MCP inventory, read-only sandbox, and absence of instruction files before supplying input. On macOS, a subprocess-only sandbox also excludes global AGENTS.md and SKILL.md files. On platforms where global instructions appear in the thread, the draft returns unavailable. If Foundry cancels the generation or the helper loses contact with the broker, the helper stops the pending model call.
 
+To use a specific subscription model for ontology drafts, set `FOUNDRY_DRAFT_MODEL` in the helper process environment to a model ID available to your account, then restart the helper between runs. It checks the resolved model before submitting source data and rejects a result if Codex reports a reroute to another model. Removing the variable restores the subscription's default model for drafts.
+
 To test an existing ChatGPT subscription with synthetic inputs, point `REAL_DRAFT_CODEX` at the signed-in Codex executable and run `node --test test/real-draft.test.ts` from this directory. The test asks for one fictional record, provides its color, and checks the model’s structured answer.
 
 ## Develop

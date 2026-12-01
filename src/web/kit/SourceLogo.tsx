@@ -52,6 +52,7 @@ const labels: Record<string, string> = {
   events: "API source",
   postgres: "PostgreSQL",
   mysql: "MySQL",
+  duckdb: "DuckDB",
   neo4j: "Neo4j",
   neon: "Neon",
   supabase: "Supabase",

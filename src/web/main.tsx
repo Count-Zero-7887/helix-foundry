@@ -23,6 +23,7 @@ import {
 } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { LOCAL } from "../shared/deployment";
+import { GenerationTableLimit } from "./areas/ontology/table-limit";
 import type { WhoamiResponse } from "../shared/wfe";
 import { signInPath } from "../shared/return-path";
 import {
@@ -491,7 +492,11 @@ function Authenticated() {
         retry={() => void me.refetch()}
       />
     );
-  return <SignedIn me={me.data} />;
+  return (
+    <GenerationTableLimit.Provider value={me.data.maxGenerationTables}>
+      <SignedIn me={me.data} />
+    </GenerationTableLimit.Provider>
+  );
 }
 
 // One retry, and none for a request the WFE refused (4xx).

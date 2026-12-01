@@ -138,6 +138,10 @@ func New(d Deps) (*Service, error) {
 		connectorCatalog = connector.NewCatalog(endpoints,
 			connector.Guard{AllowPrivate: cfg.Foundry.Connectors.AllowPrivateHosts}, connector.NewS3Options(cfg, d.AWS), connector.EventsOptions{}).
 			WithLocalFiles(connector.LocalFilesOptions{SourcesBase: cfg.Foundry.Sources.Base, Exclude: cfg.Foundry.Sources.Exclude, MaxPerStream: cfg.Foundry.Documents.MaxPerStream, MaxBytes: cfg.Foundry.Documents.MaxBytes, MaxPDFBytes: cfg.Foundry.Documents.MaxPDFBytes})
+		connectorCatalog, err = connectorCatalog.WithLocalDuckDB(cfg.Host.Local)
+		if err != nil {
+			return nil, err
+		}
 	}
 	catalog, err := foundryplan.NewCatalog(cfg.Billing.Plans, connector.KindNames())
 	if err != nil {

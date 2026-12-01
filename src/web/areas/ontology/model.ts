@@ -24,6 +24,7 @@ import type {
   Tenant,
 } from "../../../shared/wfe";
 import { LOCAL } from "../../../shared/deployment";
+import { DEFAULT_GENERATION_TABLE_LIMIT } from "../../../shared/ontology-limits";
 import { NO_WORKSPACE_SUBSCRIPTION } from "../../../shared/wfe";
 import { ApiError } from "../../api";
 import type { Status } from "../../kit";
@@ -2757,7 +2758,7 @@ export const MAX_GOAL = 2000;
  * The most tables one generation drafts from: synced tables, table files
  * and API sources (one table each) together.
  */
-export const MAX_TABLES = 50;
+export const MAX_TABLES = DEFAULT_GENERATION_TABLE_LIMIT;
 
 /**
  * The database a new ontology binds to: a live one of the workspace's, or a
@@ -2826,12 +2827,17 @@ export type WizardDraft = DraftChoices & {
  * connectors, its document sets and its documents.
  */
 export type WizardFacts = {
+  maxTables?: number;
   databases?: readonly DatabaseChoice[];
   projects?: readonly Project[];
   connectors?: readonly Connector[];
   sets?: readonly FoundryDocumentSet[];
   documents?: readonly FoundryDocument[];
 };
+type GenerationSourceFacts = Pick<
+  WizardFacts,
+  "maxTables" | "connectors" | "sets" | "documents"
+>;
 
 /**
  * Where a step stands: chosen (what it chose, in a line, and a `note` to
@@ -3078,10 +3084,11 @@ export function setSourcesText(documents: readonly FoundryDocument[]) {
  */
 export function generationSources(
   draft: Pick<DraftChoices, "connectorIds" | "eventSources" | "setIds">,
-  facts: Pick<WizardFacts, "connectors" | "sets" | "documents">,
+  facts: GenerationSourceFacts,
 ): { state: StepState; request: GenerateSources } {
   const blocked = (reason: string): StepState => ({ kind: "blocked", reason });
-  const all = facts.connectors || [],
+  const maxTables = facts.maxTables ?? MAX_TABLES,
+    all = facts.connectors || [],
     connectors = all.filter((c) => !isEventSource(c.kind)),
     sources = all.filter((c) => isEventSource(c.kind)),
     chosen = (c: Connector) =>
@@ -3155,9 +3162,9 @@ export function generationSources(
               ? `A generation reads at most ${MAX_GENERATION_SETS} document sets, each API source read by extraction among them. Uncheck some.`
               : `A generation reads at most ${MAX_GENERATION_SETS} document sets. Uncheck some.`,
           )
-        : tables + docs.files > MAX_TABLES
+        : maxTables > 0 && tables + docs.files > maxTables
           ? blocked(
-              `One generation covers at most ${MAX_TABLES} tables, table files included. Choose fewer connectors or sets.`,
+              `One generation covers at most ${maxTables} tables, table files included. Choose fewer connectors or sets.`,
             )
           : empty.length
             ? blocked(lacking(empty, "no pieces yet"))
@@ -3339,7 +3346,7 @@ export function startingEventSources(
 // from them sends.
 function choiceSteps(
   draft: DraftChoices,
-  facts: Pick<WizardFacts, "connectors" | "sets" | "documents">,
+  facts: GenerationSourceFacts,
 ): {
   steps: WizardStep<WizardStepId & DraftStepId>[];
   generate: GenerateChoices;
@@ -3605,7 +3612,7 @@ export function firstOntologyWizard(
  */
 export function draftWizard(
   draft: DraftChoices,
-  facts: Pick<WizardFacts, "connectors" | "sets" | "documents">,
+  facts: GenerationSourceFacts,
   requested: string | null,
 ): DraftWizard {
   const choices = choiceSteps(draft, facts);

@@ -1,4 +1,8 @@
 import type { LocalConfig } from "./config";
+import {
+  GENERATION_TABLE_LIMIT_HEADER,
+  generationTableLimit,
+} from "../shared/ontology-limits";
 import { csrfCookieName } from "./cookies";
 import { errorResponse, handlePapiRequest } from "./papi-handler";
 
@@ -29,7 +33,7 @@ export async function handleLocalPapiRequest(
     body: request.body,
     duplex: "half",
   } as RequestInit);
-  return handlePapiRequest(canonical, segments, {
+  const response = await handlePapiRequest(canonical, segments, {
     authenticate: async () => ({
       kind: "authenticated",
       accessToken: config.token,
@@ -43,4 +47,16 @@ export async function handleLocalPapiRequest(
     // Loopback http: browsers refuse the __Host- prefix without https.
     csrfCookie: csrfCookieName({ secure: false }),
   });
+  if (
+    request.method === "GET" &&
+    pathname === "/papi/v1/whoami" &&
+    response.ok
+  ) {
+    const limit = generationTableLimit(
+      true,
+      process.env.HELIX_FOUNDRY__ONTOLOGY__MAX_TABLES,
+    );
+    response.headers.set(GENERATION_TABLE_LIMIT_HEADER, String(limit));
+  }
+  return response;
 }

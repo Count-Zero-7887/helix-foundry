@@ -1112,6 +1112,16 @@ describe("local onboarding through MCP", () => {
     origin: "http://localhost:3000",
     mcpUrl: "http://localhost:8081/mcp",
   });
+  it("describes the configured table limit only when the local install has one", () => {
+    const local = { ...input(), local: true };
+    expect(onboardingPrompt({ ...local, maxTables: 200 })).toContain(
+      "at most 200 tables",
+    );
+    expect(onboardingPrompt({ ...local, maxTables: 0 })).not.toMatch(
+      /at most \d+ tables/,
+    );
+  });
+
   it("uses the local owner and the full connector/document workflow", () => {
     expect(text).toContain("http://localhost:8081/mcp");
     expect(text).toContain("FOUNDRY_LOCAL_TOKEN");

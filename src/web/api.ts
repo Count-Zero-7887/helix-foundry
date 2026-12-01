@@ -163,7 +163,11 @@ export async function api<T = any>(
   extraHeaders?: Record<string, string>,
   // `signIn: false` reports a 401 to the caller instead of leaving the page;
   // `signal` aborts the call.
-  options: { signIn?: boolean; signal?: AbortSignal } = {},
+  options: {
+    signIn?: boolean;
+    signal?: AbortSignal;
+    onResponseHeaders?: (headers: Headers) => void;
+  } = {},
 ): Promise<T> {
   const m = (method || (body === undefined ? "GET" : "POST")).toUpperCase(),
     signIn = options.signIn !== false && !LOCAL;
@@ -198,6 +202,7 @@ export async function api<T = any>(
       data?.code,
       Array.isArray(data?.details) ? data.details : undefined,
     );
+  options.onResponseHeaders?.(res.headers);
   return data as T;
 }
 

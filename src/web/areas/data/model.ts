@@ -59,6 +59,7 @@ export const KINDS: readonly ConnectorKindName[] = [
   "attio",
   "postgres",
   "mysql",
+  "duckdb",
   "s3",
   "local_files",
   "events",
@@ -71,6 +72,17 @@ export const KINDS: readonly ConnectorKindName[] = [
 export type CredentialKind = ConnectionForm["kind"];
 export const isKnownKind = (kind: string): kind is ConnectorKindName =>
   (KINDS as readonly string[]).includes(kind);
+
+export function offersConnector(
+  name: ConnectorKindName,
+  local: boolean,
+  kind?: { available?: boolean } | null,
+) {
+  if (!kind) return false;
+  return name === "duckdb" || name === "local_files"
+    ? local && kind.available !== false
+    : true;
+}
 /**
  * An API source (kind events): people and their agents send it pieces of
  * data, which it keeps in one table, `events`. It has no credential, test or
@@ -78,12 +90,15 @@ export const isKnownKind = (kind: string): kind is ConnectorKindName =>
  */
 export const isEventSource = (kind: string): kind is "events" =>
   kind === "events";
-export const isDatabase = (kind: string): kind is "postgres" | "mysql" =>
-  kind === "postgres" || kind === "mysql";
+export const isDatabase = (
+  kind: string,
+): kind is "postgres" | "mysql" | "duckdb" =>
+  kind === "postgres" || kind === "mysql" || kind === "duckdb";
 /** Kinds whose test lists tables to choose from: the databases and S3. */
 export const hasTableChoice = (
   kind: string,
-): kind is "postgres" | "mysql" | "s3" => isDatabase(kind) || kind === "s3";
+): kind is "postgres" | "mysql" | "duckdb" | "s3" =>
+  isDatabase(kind) || kind === "s3";
 
 // ---------------------------------------------------------------- Syncs
 
@@ -892,6 +907,7 @@ export type ConnectionForm =
       // Blank for AWS; an S3-compatible store's HTTPS origin otherwise.
       endpoint: string;
     }
+  | { kind: "duckdb"; source: string }
   | ({ kind: "local_files" } & LocalFilesFormFields);
 
 export function emptyForm(kind: CredentialKind): ConnectionForm {
@@ -956,6 +972,8 @@ export function emptyForm(kind: CredentialKind): ConnectionForm {
       };
     case "local_files":
       return { kind, ...emptyLocalFilesForm() };
+    case "duckdb":
+      return { kind, source: "" };
   }
 }
 
@@ -1079,6 +1097,10 @@ export function formFromConfig(
         .localFiles;
       return { kind: "local_files", ...localFilesConfigToForm(lf) };
     }
+    case "duckdb":
+      return "duckdb" in config
+        ? { ...form, source: config.duckdb.source }
+        : form;
     default:
       return form;
   }
@@ -1236,6 +1258,8 @@ export function toConfig(
     }
     case "local_files":
       return { localFiles: formToLocalFilesConfig(form) };
+    case "duckdb":
+      return { duckdb: { source: form.source.trim(), tables } };
   }
 }
 
@@ -1318,6 +1342,8 @@ export function hasCredential(form: ConnectionForm) {
     case "local_files":
       // No credential: never asked for one on create or edit.
       return true;
+    case "duckdb":
+      return !!form.source.trim();
     default:
       return !!form.apiKey.trim();
   }
@@ -1371,6 +1397,8 @@ export function suggestedName(form: ConnectionForm) {
       return form.database.trim() || "PostgreSQL";
     case "mysql":
       return form.database.trim() || "MySQL";
+    case "duckdb":
+      return form.source.trim() || "DuckDB";
     case "local_files": {
       const names = form.feeds.map((f) => f.name.trim()).filter(Boolean);
       return names.length === 1 ? names[0]! : "Local files";
@@ -1444,6 +1472,7 @@ export function sourceSummary(c: Connector): string {
     if (names.length <= 2) return names.join(", ");
     return `${names.length} feeds`;
   }
+  if ("duckdb" in config) return config.duckdb.source;
   return c.secretHint || "";
 }
 
@@ -1455,10 +1484,11 @@ export function sourceSummary(c: Connector): string {
 export function tableSelection(
   all: string[],
   chosen: ReadonlySet<string>,
+  includeFutureTables = true,
 ): string[] | "none" {
   const picked = all.filter((t) => chosen.has(t));
   if (!picked.length) return "none";
-  return picked.length === all.length ? [] : picked;
+  return includeFutureTables && picked.length === all.length ? [] : picked;
 }
 
 // ---------------------------------------------------------------- Keys
