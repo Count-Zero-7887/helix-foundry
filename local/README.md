@@ -249,6 +249,37 @@ docker compose config
 docker compose config
 ```
 
+## Bee transcripts (off by default)
+
+The standalone [Bee exporter](../bee-export/README.md) reads through Bee CLI
+and writes Markdown on the computer where it is signed in. Start with
+`enabled: false` in its JSON settings. Choose an output directory and a UTC
+start date. Turn it on, run `node src/cli.ts check --config <file>` from
+`bee-export/`, then run the same command with `run`. The defaults are 5 pages,
+50 conversations, and 30 seconds per Bee call. A partial run saves its place
+and can continue on the next run.
+
+Mount the export's `transcripts/` read-only as the `bee` feed. In a local-files
+connector, use one bucket and two ordered roles: `*.summary.md` to the derived
+`summaries` stream, then `*.md` to the `transcripts` stream. Keep
+`include_derived` and `allow_empty` off. The transcripts go to
+`bee_transcripts`. A named stream holds at most 1,000 files. Use a later start
+date or omit the explicit stream names and increase the bucket count for a
+larger history.
+
+Structured locations and suggested links are left out. Optional Bee AI
+summaries stay separate. To import them, also enable summary export, mount
+`summaries/` read-only as its own `bee_ai` feed, then create a connector
+for that feed with `include_derived` on and a single derived `*.md` role
+targeting the `summaries` stream. They land in `bee_ai_summaries`.
+
+Turning export off pauses collection and keeps the files. A conversation that
+disappears from Bee is withdrawn after two complete passes without it, subject
+to the removal guards. Use `withdraw --config <file>` to preview taking back
+all exported copies and add `--confirm` to remove them. Remove the matching
+Foundry connectors separately to take back what Foundry imported. The exporter
+does not schedule runs.
+
 ## Ports
 
 The site must stay on `http://localhost:3000` and the store on `http://localhost:8333`: the site refuses any other host, and documents upload to the address Foundry signs. To move them, edit `local/compose.yaml`:
