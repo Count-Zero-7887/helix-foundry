@@ -59,7 +59,7 @@ message FoundryCatalogPlan {
 // ConnectorKind is one type of Helix Foundry data source.
 message ConnectorKind {
   // stripe, workos, posthog, github, linear, calcom, granola, slack, notion,
-  // google, databuddy, attio, postgres, mysql, s3, local_files or events.
+  // google, databuddy, attio, postgres, mysql, s3, local_files, duckdb or events.
   string kind = 1;
   string display_name = 2;
   bool requires_pro = 3;
@@ -402,6 +402,7 @@ message ConnectorConfig {
     DatabuddyConnectorConfig databuddy = 17;
     AttioConnectorConfig attio = 18;
     LocalFilesConnectorConfig local_files = 19;
+    DuckDBConnectorConfig duckdb = 20;
   }
 }
 
@@ -3615,4 +3616,11 @@ enum FoundrySlackLinkRefusal {
   // guest, a bot, a deactivated account, or someone of another
   // organisation or workspace.
   FOUNDRY_SLACK_LINK_REFUSAL_NOT_A_MEMBER = 3;
+}
+
+// DuckDBConnectorConfig reads named tables published by a local DuckDB bridge.
+// The deployment owns the source names, bridge address and credential.
+message DuckDBConnectorConfig {
+  string source = 1;
+  repeated string tables = 2;
 }

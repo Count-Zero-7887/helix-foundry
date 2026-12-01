@@ -9,7 +9,6 @@ import {
   localFilesEditConfig,
   localFilesFinalStreams,
   localFilesProblems,
-  offersLocalFiles,
   parseOnlyText,
 } from "@/web/areas/data/local-files";
 import {
@@ -19,6 +18,7 @@ import {
   toConfig,
   emptyForm,
   formFromConfig,
+  offersConnector,
 } from "@/web/areas/data/model";
 import { connectorLabel } from "@/web/kit/SourceLogo";
 
@@ -595,11 +595,16 @@ describe("wiring", () => {
   });
 
   it("is offered only on a local install when the kind is available", () => {
-    expect(offersLocalFiles(false, { available: true })).toBe(false);
-    expect(offersLocalFiles(true, null)).toBe(false);
-    expect(offersLocalFiles(true, undefined)).toBe(false);
-    expect(offersLocalFiles(true, { available: false })).toBe(false);
-    expect(offersLocalFiles(true, { available: true })).toBe(true);
-    expect(offersLocalFiles(true, {})).toBe(true);
+    expect(offersConnector("local_files", false, { available: true })).toBe(
+      false,
+    );
+    expect(offersConnector("local_files", true, null)).toBe(false);
+    expect(offersConnector("local_files", true, { available: false })).toBe(
+      false,
+    );
+    expect(offersConnector("local_files", true, { available: true })).toBe(
+      true,
+    );
+    expect(offersConnector("local_files", true, {})).toBe(true);
   });
 });

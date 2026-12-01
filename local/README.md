@@ -181,6 +181,10 @@ After a few questions, the site asks once whether you'd like to star helixdb/hel
 
 Foundry connects from inside Docker: a database on this machine is `host.docker.internal`. Private addresses are allowed.
 
+For DuckDB, run the host SQL bridge with a private token and a configuration naming the databases and tables to publish. A standalone DuckDB source opens read-only. For Sibyl, the bridge runs SQL through the Mac app's owner-only socket, so Sibyl can keep its database open for normal work. [DuckDB bridge setup](../duckdb-bridge/README.md)
+
+Set `HELIX_FOUNDRY_DUCKDB_BRIDGE_URL` and `HELIX_FOUNDRY_DUCKDB_BRIDGE_TOKEN` in `local/.env` and run `docker compose up -d --wait`. In **Data → Connections**, add a **DuckDB** connection, enter the configured source name, select the published tables you need, and sync. Each refresh reads the selected tables again.
+
 ## Source mounts (local files)
 
 Off by default. An optional Compose override mounts chosen host folders into the `foundry` service, read-only, each at `/sources/<name>`. The local-files connector reads those paths; without this override it has nothing under `/sources` to see.

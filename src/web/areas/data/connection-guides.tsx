@@ -402,6 +402,12 @@ const guides: Record<CredentialKind, (form: ConnectionForm) => ReactNode> = {
       </li>
     </ol>
   ),
+  duckdb: () => (
+    <p>
+      Enter the database alias configured on this Foundry installation. Test the
+      connection to choose which tables and views Foundry reads on each sync.
+    </p>
+  ),
   postgres: () => (
     <>
       <p>Run this as an administrator, replacing the database and password:</p>

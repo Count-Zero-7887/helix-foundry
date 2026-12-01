@@ -8329,6 +8329,9 @@
         },
         "localFiles": {
           "$ref": "#/definitions/v1LocalFilesConnectorConfig"
+        },
+        "duckdb": {
+          "$ref": "#/definitions/v1DuckDBConnectorConfig"
         }
       },
       "description": "ConnectorConfig is a connector's settings. Write-only fields come back empty."
@@ -8384,7 +8387,7 @@
       "properties": {
         "kind": {
           "type": "string",
-          "description": "stripe, workos, posthog, github, linear, calcom, granola, slack, notion,\ngoogle, databuddy, attio, postgres, mysql, s3, local_files or events."
+          "description": "stripe, workos, posthog, github, linear, calcom, granola, slack, notion,\ngoogle, databuddy, attio, postgres, mysql, s3, local_files, duckdb or events."
         },
         "displayName": {
           "type": "string"
@@ -8926,6 +8929,21 @@
     },
     "v1DeleteFoundryReviewDecisionResponse": {
       "type": "object"
+    },
+    "v1DuckDBConnectorConfig": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string"
+        },
+        "tables": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "DuckDBConnectorConfig reads named tables published by a local DuckDB bridge.\nThe deployment owns the source names, bridge address and credential."
     },
     "v1EventSourceCapacity": {
       "type": "object",

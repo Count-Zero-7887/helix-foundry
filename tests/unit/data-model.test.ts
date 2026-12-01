@@ -31,6 +31,7 @@ import {
   isLiveSync,
   keyLabel,
   keySummary,
+  offersConnector,
   kindFolders,
   lastSyncedAt,
   parseS3Uri,
@@ -70,7 +71,7 @@ const connector = (c: Partial<Connector>): Connector => ({
 });
 
 describe("kinds and roles", () => {
-  it("knows the WFE's seventeen kinds, which are databases and which offer tables", () => {
+  it("knows the WFE's kinds, which are databases and which offer tables", () => {
     expect(KINDS).toEqual([
       "stripe",
       "workos",
@@ -86,6 +87,7 @@ describe("kinds and roles", () => {
       "attio",
       "postgres",
       "mysql",
+      "duckdb",
       "s3",
       "local_files",
       "events",
@@ -108,7 +110,36 @@ describe("kinds and roles", () => {
     expect(isDatabase("postgres")).toBe(true);
     expect(isDatabase("stripe")).toBe(false);
     expect(isDatabase("s3")).toBe(false);
-    expect(KINDS.filter(hasTableChoice)).toEqual(["postgres", "mysql", "s3"]);
+    expect(isDatabase("duckdb")).toBe(true);
+    expect(KINDS.filter(hasTableChoice)).toEqual([
+      "postgres",
+      "mysql",
+      "duckdb",
+      "s3",
+    ]);
+  });
+
+  it("only offers DuckDB when advertised by a local deployment", () => {
+    expect(offersConnector("duckdb", false, { available: true })).toBe(false);
+    expect(offersConnector("duckdb", true)).toBe(false);
+    expect(offersConnector("duckdb", true, { available: false })).toBe(false);
+    expect(offersConnector("duckdb", true, { available: true })).toBe(true);
+  });
+
+  it("discovers a DuckDB alias without credentials and saves the selected table names explicitly", () => {
+    const form = { kind: "duckdb", source: " demo " } as const;
+    expect(hasCredential(emptyForm("duckdb"))).toBe(false);
+    expect(toConfig(form)).toEqual({ duckdb: { source: "demo", tables: [] } });
+    const all = ["accounts", "invoices"];
+    expect(tableSelection(all, new Set(all), false)).toEqual(all);
+    expect(tableSelection(all, new Set(), false)).toBe("none");
+    const saved = toConfig(form, ["invoices"]);
+    expect(saved).toEqual({ duckdb: { source: "demo", tables: ["invoices"] } });
+    expect(formFromConfig("duckdb", saved)).toEqual({
+      kind: "duckdb",
+      source: "demo",
+    });
+    expect(suggestedName(form)).toBe("demo");
   });
 
   it("knows an API source by its kind alone", () => {

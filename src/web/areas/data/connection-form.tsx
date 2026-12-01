@@ -40,7 +40,6 @@ import {
   formatBytes,
   hasCredential,
   hasTableChoice,
-  isDatabase,
   keySummary,
   relatedTables,
   signInConfig,
@@ -171,9 +170,11 @@ export function ConnectionForm({
           ? stored.postgres.tables
           : "mysql" in stored
             ? stored.mysql.tables
-            : "s3" in stored
-              ? stored.s3.tables
-              : undefined)) ||
+            : "duckdb" in stored
+              ? stored.duckdb.tables
+              : "s3" in stored
+                ? stored.s3.tables
+                : undefined)) ||
       [],
     storedKey = !!stored && "s3" in stored && "keys" in stored.s3;
   const roleOff = !setup?.principalArn;
@@ -263,7 +264,7 @@ export function ConnectionForm({
   // Another name is another sign-in, as other settings are (change()).
   useEffect(() => void renew(), [name, renew]);
   const label = connectorLabel(kind),
-    database = isDatabase(kind),
+    databaseOptions = kind === "postgres" || kind === "mysql",
     choice = hasTableChoice(kind),
     secretHint = connector?.secretHint;
   const value = (key: string) => String((form as Record<string, unknown>)[key]);
@@ -311,7 +312,7 @@ export function ConnectionForm({
   );
   const selection = choice
     ? discovered
-      ? tableSelection(names, chosen)
+      ? tableSelection(names, chosen, kind !== "duckdb")
       : storedTables
     : [];
   // File sources cap the stored bytes a connection syncs.
@@ -419,10 +420,14 @@ export function ConnectionForm({
       }
       // The first sync starts with the connection; a refusal is reported but
       // the connection is kept.
-      await syncConnector(id, created.connector.id, "created").catch((e) =>
-        notify((e as Error).message, true),
-      );
-      await onDone(created.connector, "Connected. The first sync is queued");
+      let message = "Connected. The first sync is queued";
+      try {
+        await syncConnector(id, created.connector.id, "created");
+      } catch (error) {
+        notify((error as Error).message, true);
+        message = "Connected. Check the sync history before retrying";
+      }
+      await onDone(created.connector, message);
     });
   // Signed in, only the account's member widens what it reads, as the
   // WFE's widensReach decides: a GitHub repository it didn't name or
@@ -446,6 +451,7 @@ export function ConnectionForm({
     editing && !dirty && !discovered && name.trim() !== connector!.name;
   const canSubmit =
     selection !== "none" &&
+    (kind !== "duckdb" || !dirty || !!discovered) &&
     !overLimit &&
     !widened &&
     (slackApp
@@ -939,6 +945,19 @@ export function ConnectionForm({
             onChange={change}
           />
         )}
+        {form.kind === "duckdb" && (
+          <label>
+            Database alias
+            <input
+              required
+              autoComplete="off"
+              spellCheck={false}
+              value={form.source}
+              placeholder="sibyl"
+              onChange={(e) => update("source", e.target.value)}
+            />
+          </label>
+        )}
         {(form.kind === "postgres" || form.kind === "mysql") &&
           databaseFields(form.kind).map(({ key, label, placeholder }) => (
             <label key={key}>
@@ -970,7 +989,7 @@ export function ConnectionForm({
               />
             </label>
           ))}
-        {(!editing || database) && (
+        {(!editing || databaseOptions) && (
           <details className="span2 disclosure">
             <summary>Connection options</summary>
             <div className="form-grid">
@@ -1176,9 +1195,13 @@ export function ConnectionForm({
               </p>
             )}
             <p className="muted small">
-              {names.length
-                ? "Only selected tables are synced. Selecting every table also syncs tables added later."
-                : "No tables found. Check the schema and the user’s read permissions."}
+              {form.kind === "duckdb"
+                ? names.length
+                  ? "Each sync reads the selected tables again. Edit the connection to include more tables."
+                  : "This database alias has no published tables."
+                : names.length
+                  ? "Only selected tables are synced. Selecting every table also syncs tables added later."
+                  : "No tables found. Check the schema and the user’s read permissions."}
             </p>
             {!!unavailable.length && cantRead}
           </fieldset>

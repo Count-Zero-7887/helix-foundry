@@ -21,8 +21,7 @@ import { ConnectionForm } from "./connection-form";
 import { connectorKindsQuery, connectorsQuery, signInQuery } from "./data-api";
 import { EventSourceForm } from "./event-source-form";
 import { RequestConnectorForm } from "./request-connector";
-import { offersLocalFiles } from "./local-files";
-import { isEventSource, isKnownKind } from "./model";
+import { isEventSource, isKnownKind, offersConnector } from "./model";
 import { AgentSignIn, SignInReturn } from "./sign-in";
 
 // "Add data": helix-foundry's connector picker and per-kind form in its
@@ -64,6 +63,7 @@ const appChoices: [ConnectorKindName, string, string][] = [
 const databaseChoices: [ConnectorKindName, string, string][] = [
   ["postgres", "PostgreSQL", "Import tables from your database."],
   ["mysql", "MySQL", "Import tables from your database."],
+  ["duckdb", "DuckDB", "Sync tables and views from a read-only DuckDB source."],
 ];
 const fileChoices: [ConnectorKindName, string, string][] = [
   ["s3", "Amazon S3", "Parquet, JSON and CSV files in a bucket."],
@@ -292,8 +292,6 @@ export function ConnectData({
     connectors = useQuery(connectorsQuery(id));
   const [kind, setKind] = useState<ConnectorKindName | null>(() => {
     if (!initialKind || !isKnownKind(initialKind)) return null;
-    // Hosted builds never open this kind from a link.
-    if (initialKind === "local_files" && !LOCAL) return null;
     return initialKind;
   });
   // A link's sign-in opens its own kind's form, whatever kind the link
@@ -346,12 +344,7 @@ export function ConnectData({
   };
   const cards = (choices: typeof appChoices) =>
     choices
-      .filter(([value]) => {
-        if (!offered.has(value)) return false;
-        if (value === "local_files")
-          return offersLocalFiles(LOCAL, offered.get(value));
-        return true;
-      })
+      .filter(([value]) => offersConnector(value, LOCAL, offered.get(value)))
       .map(([value, title, description]) => (
         <ConnectionCard
           key={value}
@@ -367,12 +360,10 @@ export function ConnectData({
         />
       ));
   const chosen = kind ? offered.get(kind) : undefined;
-  // A deep link to local_files on a hosted site, or when the kind is missing
+  // A deep link to a local source on a hosted site, or when the kind is missing
   // or unavailable, falls back to the picker.
   const kindAllowed =
-    !!kind &&
-    !!chosen &&
-    (kind !== "local_files" || offersLocalFiles(LOCAL, chosen));
+    !!kind && !!chosen && offersConnector(kind, LOCAL, chosen);
   return (
     <Modal
       title={
@@ -380,7 +371,7 @@ export function ConnectData({
           ? "Connected"
           : requesting
             ? "Request a connector"
-            : kind && chosen
+            : kind && kindAllowed
               ? titles[kind]
               : "Where is your data?"
       }

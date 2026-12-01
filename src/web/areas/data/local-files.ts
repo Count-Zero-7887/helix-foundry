@@ -57,17 +57,6 @@ export type LocalFilesProblems = {
   streams?: string;
 };
 
-/**
- * Whether Add data offers local_files: a local install, and the backend
- * listing the kind as available.
- */
-export function offersLocalFiles(
-  local: boolean,
-  kind?: { available?: boolean } | null,
-): boolean {
-  return local && !!kind && kind.available !== false;
-}
-
 export function emptyLocalFilesForm(): LocalFilesFormFields {
   return {
     feeds: [{ name: "", buckets: "1", pdfBuckets: "0", roles: [] }],
