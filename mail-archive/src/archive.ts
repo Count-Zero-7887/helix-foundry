@@ -1,4 +1,9 @@
 import type { Client } from "pg";
+import {
+  ArchiveFailure,
+  archiveFailure,
+  type FailureCode,
+} from "./diagnostic.ts";
 import { PdfDigestConflict } from "./pdf.ts";
 import { classify, fields, identifier, type Config } from "./config.ts";
 import { digest, exclusive, project, transaction } from "./database.ts";
@@ -57,7 +62,8 @@ async function bind(db: Client, account: string) {
   const bound = await db.query(
     "SELECT account_id FROM archive.mailbox WHERE singleton",
   );
-  if (bound.rows[0].account_id !== account) throw new Error("mailbox mismatch");
+  if (bound.rows[0].account_id !== account)
+    throw new ArchiveFailure("mailbox_mismatch", "mailbox mismatch");
 }
 // Compare absence only for mail that this selection can still observe.
 async function stageBaseline(
@@ -331,6 +337,7 @@ export async function runArchive(
   db: Client,
   gateway: Gateway,
   cfg: Config,
+  reportFailure?: (code: FailureCode) => void,
 ): Promise<RunResult> {
   const counts = counters();
   if (!cfg.enabled) return { outcome: "off", counts };
@@ -340,6 +347,7 @@ export async function runArchive(
       await db.query("INSERT INTO archive.scans DEFAULT VALUES RETURNING id")
     ).rows[0].id;
     let outcome: RunResult["outcome"] = "partial";
+    let failure: FailureCode | undefined;
     try {
       const account = identifier(
         (await gateway.read("/me", { $select: "id" })).id,
@@ -378,12 +386,15 @@ export async function runArchive(
           [403, 404, 429, 503].includes(error.status))
           ? "partial"
           : "failed";
+      if (outcome === "failed")
+        failure = archiveFailure(error, "archive").diagnostic;
     }
     counts.requests = gateway.requests;
     await db.query(
       "UPDATE archive.scans SET outcome=$2,finished_at=now(),counts=$3 WHERE id=$1",
       [scan, outcome, JSON.stringify(counts)],
     );
+    if (failure) reportFailure?.(failure);
     return { outcome, counts };
   });
 }
@@ -401,7 +412,7 @@ export async function checkArchive(gateway: Gateway, cfg: Config, db: Client) {
       "SELECT account_id FROM archive.mailbox WHERE singleton",
     );
     if (existing.rowCount && existing.rows[0].account_id !== account)
-      throw new Error("mailbox mismatch");
+      throw new ArchiveFailure("mailbox_mismatch", "mailbox mismatch");
   }
   const folders = await gateway.folders(cfg.folders);
   let partial = false;

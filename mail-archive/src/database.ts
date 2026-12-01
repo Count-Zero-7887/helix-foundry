@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import type { Client } from "pg";
+import { ArchiveFailure } from "./diagnostic.ts";
 
 export const digest = (value: string) =>
   createHash("sha256").update(value).digest("hex");
@@ -32,7 +33,7 @@ export async function exclusive<T>(
   const { rows } = await db.query(
     "SELECT pg_try_advisory_lock(180042, 1) AS locked",
   );
-  if (!rows[0].locked) throw new Error("archive busy");
+  if (!rows[0].locked) throw new ArchiveFailure("archive_busy", "archive busy");
   try {
     return await fn();
   } finally {
