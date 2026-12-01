@@ -1,6 +1,6 @@
 # L1. Clear the backend's lint findings
 
-**Status:** written for review. Not ready to start. **Size:** small. **Targets:** `release-0.1`. **Order:** none; it touches no file another open task touches.
+**Status:** implemented for review. **Size:** small. **Targets:** `release-0.1`. **Order:** none; it touches no file another open task touches.
 
 ## Why
 
@@ -12,16 +12,16 @@ This task clears the 14 findings and changes no behaviour.
 
 From `golangci-lint run --max-same-issues 0 --max-issues-per-linter 0 ./...` in `backend/`. The workflow's own run shows 11 of them, because the tool by default hides a message after its third repeat.
 
-| File | Line | Finding |
-|---|---|---|
-| `connector/localfiles.go` | 285 | S1011: a loop that appends one slice to another (gosimple) |
-| `local/directory/grok_login.go` | 112 | `next` is assigned `l.Status`, and every branch of the `switch` after it replaces or returns first (ineffassign) |
-| `connector/localfiles_test.go` | 190 | `body` is assigned and then replaced in both branches (ineffassign) |
-| `connector/localfiles_test.go` | 231 | `rows` is assigned by a sync and never read (ineffassign) |
-| `connector/localfiles_test.go` | 253 | the same, after the restore step (ineffassign) |
-| `connector/localfiles_test.go` | 1329 | `buf` is assigned by the first `captureLocalLog` and never read (ineffassign) |
-| `connector/localfiles_test.go` | 339, 341 | `os.WriteFile` error not checked (errcheck) |
-| `connector/localfiles_test.go` | 340, 385, 425, 807, 1533, 1537 | `os.MkdirAll` error not checked (errcheck) |
+| File                            | Line                           | Finding                                                                                                          |
+| ------------------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `connector/localfiles.go`       | 285                            | S1011: a loop that appends one slice to another (gosimple)                                                       |
+| `local/directory/grok_login.go` | 112                            | `next` is assigned `l.Status`, and every branch of the `switch` after it replaces or returns first (ineffassign) |
+| `connector/localfiles_test.go`  | 190                            | `body` is assigned and then replaced in both branches (ineffassign)                                              |
+| `connector/localfiles_test.go`  | 231                            | `rows` is assigned by a sync and never read (ineffassign)                                                        |
+| `connector/localfiles_test.go`  | 253                            | the same, after the restore step (ineffassign)                                                                   |
+| `connector/localfiles_test.go`  | 1329                           | `buf` is assigned by the first `captureLocalLog` and never read (ineffassign)                                    |
+| `connector/localfiles_test.go`  | 339, 341                       | `os.WriteFile` error not checked (errcheck)                                                                      |
+| `connector/localfiles_test.go`  | 340, 385, 425, 807, 1533, 1537 | `os.MkdirAll` error not checked (errcheck)                                                                       |
 
 ## How to fix them
 
