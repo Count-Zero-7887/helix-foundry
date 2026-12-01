@@ -99,6 +99,36 @@ export function isolatedThread(thread: any): boolean {
   );
 }
 
+/** Resolve the model on an isolated thread before supplying any source data. */
+export async function openDraftThread(
+  server: Pick<AppServer, "request">,
+  cwd: string,
+  instructions: string,
+  model?: string,
+): Promise<{ id: string; model?: string } | undefined> {
+  if (model !== undefined && !model.trim()) return undefined;
+  const thread = await server.request("thread/start", {
+    cwd,
+    ephemeral: true,
+    modelProvider: "openai",
+    ...(model === undefined ? {} : { model }),
+    approvalPolicy: "untrusted",
+    approvalsReviewer: "user",
+    sandbox: "read-only",
+    environments: [],
+    selectedCapabilityRoots: [],
+    dynamicTools: [],
+    baseInstructions: instructions,
+    developerInstructions: instructions,
+  });
+  if (
+    !isolatedThread(thread) ||
+    (model !== undefined && thread.model !== model)
+  )
+    return undefined;
+  return { id: thread.thread.id, model: thread.model };
+}
+
 export function isolatedInventory(
   servers: Record<string, { enabled?: boolean }>,
   inventory: any,
@@ -176,21 +206,15 @@ export async function runDraft(
     );
     if (account.state !== "signed_in" || !account.subscription)
       return { error: "unavailable" };
-    const thread = await server.request("thread/start", {
-      cwd: dir,
-      ephemeral: true,
-      modelProvider: "openai",
-      approvalPolicy: "untrusted",
-      approvalsReviewer: "user",
-      sandbox: "read-only",
-      environments: [],
-      selectedCapabilityRoots: [],
-      dynamicTools: [],
-      baseInstructions: message.instructions,
-      developerInstructions: message.instructions,
-    });
-    if (!isolatedThread(thread)) return { error: "unavailable" };
-    const threadId = thread.thread.id;
+    const model = env.FOUNDRY_DRAFT_MODEL;
+    const thread = await openDraftThread(
+      server,
+      dir,
+      message.instructions,
+      model,
+    );
+    if (!thread) return { error: "unavailable" };
+    const threadId = thread.id;
     const inventory = await server.request("mcpServerStatus/list", {
       threadId,
       limit: 100,
@@ -201,6 +225,7 @@ export async function runDraft(
     running = true;
     const answer = await readDraftTurn(server, threadId, {
       threadId,
+      ...(model === undefined ? {} : { model }),
       environments: [],
       input: [{ type: "text", text: message.prompt, text_elements: [] }],
       outputSchema: message.schema,
@@ -235,7 +260,7 @@ type DraftServer = Pick<AppServer, "on" | "request" | "close">;
 export async function readDraftTurn(
   server: DraftServer,
   threadId: string,
-  start: unknown,
+  start: { model?: string; [key: string]: unknown },
   usageWaitMs = 2000,
 ): Promise<TurnAnswer | undefined> {
   let turnId: string | undefined;
@@ -255,6 +280,7 @@ export async function readDraftTurn(
       p?.threadId !== threadId ||
       ![
         "turn/completed",
+        "model/rerouted",
         "thread/tokenUsage/updated",
         "item/started",
         "item/completed",
@@ -272,6 +298,12 @@ export async function readDraftTurn(
     const id = event.method === "turn/completed" ? p.turn?.id : p.turnId;
     if (id !== turnId) return;
     switch (event.method) {
+      case "model/rerouted":
+        if (start.model && p.toModel !== start.model) {
+          void server.close();
+          return finish();
+        }
+        break;
       case "thread/tokenUsage/updated": {
         const counts = p.tokenUsage?.total;
         if (

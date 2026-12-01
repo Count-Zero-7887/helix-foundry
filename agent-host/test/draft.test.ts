@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { draftMessage, type DraftRequest } from "../src/draft-message.ts";
-import { isolatedThread, isolatedInventory } from "../src/draft-codex.ts";
+import {
+  isolatedThread,
+  isolatedInventory,
+  openDraftThread,
+} from "../src/draft-codex.ts";
 import { serveDrafts } from "../src/draft-poll.ts";
 import { FoundryError, type DraftJob } from "../src/foundry.ts";
 
@@ -230,10 +234,50 @@ test("a draft refuses any stronger thread, personal instructions or callable MCP
   );
 });
 
-test("exact usage belongs to the current turn and thread, including a late notification", async () => {
+test("a pinned draft requires an exact model readback before any turn starts", async () => {
+  const astra = "gpt-6.2-astra";
+  const calls: { method: string; params: any }[] = [];
+  const thread = {
+    thread: { id: "test" },
+    modelProvider: "openai",
+    model: astra as string | undefined,
+    approvalPolicy: "untrusted",
+    approvalsReviewer: "user",
+    sandbox: { type: "readOnly", networkAccess: false },
+    instructionSources: [],
+  };
+  const server = {
+    async request<T>(method: string, params: unknown) {
+      calls.push({ method, params });
+      return thread as T;
+    },
+  };
+  const open = (model?: string) =>
+    openDraftThread(server, "/tmp/test", "fixed instructions", model);
+  assert.deepEqual(await open(astra), { id: "test", model: astra });
+  assert.equal(calls[0]?.params.model, astra);
+  thread.model = "other-model";
+  assert.equal(await open(astra), undefined);
+  thread.model = undefined;
+  assert.equal(await open(astra), undefined);
+  assert.deepEqual(await open(), { id: "test", model: undefined });
+  assert.ok(!Object.hasOwn(calls[3]?.params, "model"));
+  assert.equal(await open(""), undefined);
+  assert.deepEqual(
+    calls.map((call) => call.method),
+    Array(4).fill("thread/start"),
+  );
+});
+
+test("an accepted draft uses the current turn's model and usage, including late usage", async () => {
   const { readDraftTurn } = await import("../src/draft-codex.ts");
   const { EventEmitter } = await import("node:events");
-  for (const late of [false, true]) {
+  for (const { late, model, rejected } of [
+    { late: false },
+    { late: true },
+    { model: "other-model" },
+    { model: "gpt-6.2-astra", rejected: true },
+  ]) {
     const events = new EventEmitter();
     const notify = (method: string, params: unknown) =>
       events.emit("event", { method, params });
@@ -254,6 +298,11 @@ test("exact usage belongs to the current turn and thread, including a late notif
         return () => events.off("event", fn);
       },
       async request<T>() {
+        notify("model/rerouted", {
+          threadId: "thread",
+          turnId: "turn",
+          toModel: "other-model",
+        });
         notify("item/completed", {
           threadId: "thread",
           turnId: "turn",
@@ -271,10 +320,13 @@ test("exact usage belongs to the current turn and thread, including a late notif
       },
       async close() {},
     };
-    assert.deepEqual(await readDraftTurn(server, "thread", {}, 100), {
-      text: "result",
-      usage: { prompt_tokens: 432, completion_tokens: 57 },
-    });
+    const result = await readDraftTurn(server, "thread", { model }, 100);
+    if (rejected) assert.equal(result, undefined);
+    else
+      assert.deepEqual(result, {
+        text: "result",
+        usage: { prompt_tokens: 432, completion_tokens: 57 },
+      });
   }
 });
 
