@@ -1,3 +1,4 @@
+import { useGenerationTableLimit } from "./table-limit";
 import { useDraftRuntime } from "./draft-runtime";
 import { useEffect, useState } from "react";
 import {
@@ -76,6 +77,7 @@ import { useSampleOntology } from "./use-sample-ontology";
 // nothing is generated.
 
 export function GeneratePage() {
+  const maxTables = useGenerationTableLimit();
   const { id, role } = useWorkspace(),
     { id: o, ontology } = useOntology(),
     navigate = useNavigate(),
@@ -182,6 +184,7 @@ export function GeneratePage() {
       setIds: chosenSets || new Set(),
     },
     {
+      maxTables,
       connectors: connectors.data?.connectors?.filter(
         (c) => keepSample || !isSampleConnector(c),
       ),

@@ -1,9 +1,11 @@
 import { GOAL_APPROACH, GOAL_FORMAT, inventory } from "./goal-prompt";
 import { STAR_ASK } from "../../../shared/github-star";
+import { DEFAULT_GENERATION_TABLE_LIMIT } from "../../../shared/ontology-limits";
 import type { OnboardingPromptInput } from "./onboarding-prompt";
 
 /** Local setup uses the same Foundry tools with the install's owner identity. */
 export function localOnboardingPrompt(input: OnboardingPromptInput): string {
+  const maxTables = input.maxTables ?? DEFAULT_GENERATION_TABLE_LIMIT;
   const known = input.workspace ? input : null;
   const workspace = known?.workspace.id ?? "<workspace id>";
   const ontology = known?.ontology?.id ?? "<ontology id>";
@@ -45,6 +47,11 @@ export function localOnboardingPrompt(input: OnboardingPromptInput): string {
     "Show me the goal and agree which connectors and document sets it should read.",
     "",
     "## Generate, review and load",
+    ...(maxTables > 0
+      ? [
+          `Choose at most ${maxTables} tables in all, counting synced tables, API sources read as tables, and table files.`,
+        ]
+      : []),
     `Use confirmed generate_ontology on ${target}, payload {"goal":"<agreed goal>","connector_ids":["<id>"],"document_set_ids":["<id>"]}. For documents alone use no_connectors: true. It spends on the model configured in Settings › AI models.`,
     `Follow helix_foundry_get_generation with {${ids}, "generation_id":"<id>","wait":true} until it finishes. Read the draft with helix_foundry_get_version and discuss it with me: what it models, its open questions (definition.questions: a default is the agent's suggestion, not a decision), what it left out and why (definition.left_out; an entry about a synced table has its connector_id and table; an entry's because, when set, says if it was not checked yet ("not_assessed": generating again can pick it up), I asked to leave it out (user_asked, quoting my words) or its documents state what another route already reads (documents_state); say which in plain words), and the document sets it was given but doesn't read (document_reads.unread_set_ids: a load stores their documents and puts nothing from them in the graph). To act on an answer, or to have it read what it left out, generate again with that in the goal; use confirmed revise_version for a small edit.`,
     `Make the reviewed version current with confirmed set_current_version on ${target}, payload {"version_id":"<id>","expected_current_version_id":"<id from the latest ontology read, empty if none>"}.`,

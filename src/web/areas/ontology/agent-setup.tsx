@@ -1,5 +1,6 @@
 import "./ontology.css";
 import { useQuery } from "@tanstack/react-query";
+import { useGenerationTableLimit } from "./table-limit";
 import { Copy } from "lucide-react";
 import { LOCAL } from "../../../shared/deployment";
 import { Button, connectorLabel } from "../../kit";
@@ -48,6 +49,7 @@ export function AgentSetup({
   keepSample?: boolean;
 }) {
   // Both hosted and local owners can continue setup through their MCP.
+  const maxTables = useGenerationTableLimit();
   const { id, name, role, notify } = useWorkspace(),
     manage = canManage(role);
   const connectors = useQuery({ ...connectorsQuery(id), enabled: manage }),
@@ -64,6 +66,7 @@ export function AgentSetup({
         onboardingPrompt({
           origin: window.location.origin,
           local: LOCAL,
+          maxTables,
           mcpUrl: MCP_URL,
           eventsUrl: EVENTS_URL,
           workspace: { id, name },

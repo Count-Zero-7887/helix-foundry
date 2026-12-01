@@ -374,6 +374,8 @@ In a local workspace, an owner can choose **Generate → Draft model → ChatGPT
 
 Choose the source connectors and document sets for the run. The goal, table fields and rows, file names, document text, draft, and any answers you submit can be sent to ChatGPT. The helper uses your signed-in Codex CLI and your ChatGPT plan limits. Foundry runs the ontology tools, checks mappings, and loads the resulting graph through its usual workflow. Ask, document ingestion, and the general workspace AI setting keep their own model configuration.
 
+A local installation allows 50 tables per generation by default. To support a larger source selection, set `HELIX_FOUNDRY__ONTOLOGY__MAX_TABLES` to the same positive integer in the Compose environments of both `site` and `foundry`, then recreate those two services. The selection screen reads the site's value and the API enforces the backend's value. For example, setting both to `200` lets a single design run draw on up to 200 synced tables and table files in total.
+
 ## Ask over HTTP
 
 Use `POST http://localhost:8081/v1/ontologies/<ontology-id>/ask` with the same bearer, `Content-Type: application/json`, an `Idempotency-Key` of at most 64 bytes of UTF-8, compared exactly, and `{"question":"What is in the data?"}`. The ontology must have a ready or partial current load and an AI provider configured.

@@ -1,3 +1,4 @@
+import { useGenerationTableLimit } from "./table-limit";
 import { useDraftRuntime } from "./draft-runtime";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
@@ -154,6 +155,7 @@ export function SetupFlow({
   // What the Database step says: the database and its project.
   database: string;
 }) {
+  const maxTables = useGenerationTableLimit();
   const { id, role } = useWorkspace(),
     { id: o, ontology } = useOntology(),
     qc = useQueryClient(),
@@ -269,6 +271,7 @@ export function SetupFlow({
     },
     {
       // Loading until the API sources to start with are known.
+      maxTables,
       connectors: chosenEvents
         ? connectors.data?.connectors?.filter(
             (c) => keepSample || !isSampleConnector(c),
