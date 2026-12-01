@@ -1,95 +1,122 @@
 # P1B. Finance evidence database, in DuckDB
 
-**Status:** written for review. Not ready to start. **Size:** medium. **Targets:** `release-0.1`. **Order:** parallel with P1A; both follow `plans/tasks/P1-shared-keys.md`, which is part of this brief.
+**Status:** revised once after review, and waiting for a look at the revision. Not ready to start. **Size:** medium. **Targets:** `release-0.1`. **Order:** parallel with P1A. Both follow `plans/tasks/P1-shared-keys.md` and use `plans/tasks/p1-fixtures/`, which are part of this brief.
 
 ## Why
 
-The owner's finance figures arrive in three forms: tables in the HTML body of an email, PDF attachments, and Excel workbooks. The trusted ledger is a separate application, Sibyl, which keeps reviewed, reconciled amounts in its own DuckDB database and decides what is approved. Values read from mail and workbooks must not become trusted figures on their own, and every value must trace back to the exact bytes it came from.
+The owner's finance figures arrive in three forms: tables in the HTML body of an email, PDF attachments, and Excel workbooks. The trusted ledger is a separate application, Sibyl, which keeps reviewed, reconciled amounts in its own DuckDB database and decides what is approved. Values read from mail and workbooks must not become trusted figures on their own, and every value must trace back to the exact bytes it came from, for as long as the value exists.
 
-This task builds the place those values go: a DuckDB database of **evidence**, written by extraction jobs, each value tied to its source by the shared evidence reference, and published as read-only snapshots for Sibyl and other applications to read.
+This task builds the place those values go: a DuckDB database of **evidence**, written by one program, each value tied to its source by the shared evidence reference, and published as read-only snapshots for Sibyl and other applications.
 
-Not in this task: any write to Sibyl or its database; approval or promotion of an amount; PDF text extraction (PDFs are recorded as sources and marked unextracted); reading the live mail archive (an adapter is specified, tested on fixtures, and checked live by the reviewer after P1A merges); any real finance data.
+Not in this task: any write to Sibyl or its database; approval or promotion of an amount; PDF text extraction (PDFs are kept as sources, unextracted); any real finance data. Sibyl's approval and promotion receipts are a later integration task.
 
 ## The shape
 
 ```text
-mail archive (P1A, read-only role) ─┐
-finance-excel/ (workbook copies)   ─┼─► finance-evidence ──► evidence.duckdb ──► snapshots/*.duckdb (read-only) ──► Sibyl, apps
-finance-pdfs/ (P1A)                ─┘
+mail archive (P1A, analytics_reader) ─┐
+finance-excel/ (filled by hand)      ─┼─► finance-evidence ──► evidence.duckdb ──► snapshots/ (read-only) ──► Sibyl, apps
+                                      │          └──► workbooks/by-hash/ (kept copies)
 ```
 
-**`finance-evidence/`**, a new top-level folder: a Python 3.12 program, managed with `uv`, with pinned dependencies: `duckdb`, `openpyxl` for workbooks, and `lxml` for HTML. Python because the owner's finance tools and Sibyl's checks already use Python with DuckDB. Its tests run on `pytest`.
+**`finance-evidence/`**, a new top-level folder: a Python 3.12 program, managed with `uv`, with pinned dependencies `duckdb`, `openpyxl` and `lxml`. Python because the owner's finance tools and Sibyl's checks already use Python with DuckDB. Tests run on `pytest`.
 
 ## Sources
 
-- **Mail bodies.** From the archive: for each `message_key` and `body_revision`, the body string and content type, exactly as P1A stores them. Through an adapter with one method, `bodies(since_revision)`, returning records in that shape. Two implementations: one over PostgreSQL through DuckDB's `postgres` extension, read-only, as the archive's `analytics_reader`; one over a JSON fixture file. Tests use the fixture.
-- **Workbooks.** `.xlsx` files in a folder the owner fills by hand, read and never written. A file is identified by its `file_sha256`; a re-copied, changed workbook is a new source.
-- **PDFs.** For each saved attachment the archive reports, a source row with `attachment_key`, path and `file_sha256`, state `unextracted`.
+- **Mail.** Read exactly as `P1-shared-keys.md` says: a full rescan of body observations and saved attachments, in one read-only `REPEATABLE READ` transaction, as `analytics_reader`. Through an adapter with one method, `scan()`, returning those two result sets. Two implementations: over PostgreSQL through DuckDB's `postgres` extension; over the fixture files. Tests use the fixtures.
+- **Workbooks.** `.xlsx` files in an input folder the owner fills by hand, which the program reads and never writes. For each: copy its bytes to `workbooks/by-hash/<first 2>/<file_sha256>.xlsx` (a temporary file, then a link or rename that never replaces a different file), hash that copy, and extract from that copy only. The kept copy is the source; the input file may be overwritten or removed later and every citation still resolves.
+- **PDFs.** For each saved attachment the scan returns: a source with its `attachment_key` and `file_sha256`, state `unextracted`.
 
 ## What is extracted
 
-**From HTML bodies:** every `<table>`, as rows of cells (text of each cell, whitespace collapsed). A table is a candidate when one of its header rows names at least an amount column and one of an invoice, PO or reference column, by a configurable list of header words (made-up defaults: `amount`, `total`, `invoice`, `invoice #`, `po`, `reference`, `vendor`, `date`, `currency`). Each candidate row gives one **extraction** per mapped field.
+**From HTML bodies.** Every table, with locators as `P1-shared-keys.md` defines. A table is a candidate table when one of its header rows names an amount column and an invoice, PO or reference column, by header words: `amount`, `total`, `invoice total` mean role `total`; `subtotal` means `subtotal`; `tax`, `vat` mean `tax`; `invoice`, `invoice #`, `invoice no` mean the invoice number; `po`, `purchase order` mean the PO number; `vendor`, `supplier` mean the vendor. Matching is on the header cell's text, case-folded, trimmed. A nested table's header row is looked for in that table. A table nested anywhere inside a candidate table is part of it: its own header words give its values' fields and roles, and it needs no invoice column of its own. Each value cell in a candidate table gives one extraction, with its field and, for amounts, its role.
 
-**From workbooks:** the sheets and columns named in a mapping file, one entry per workbook name pattern: which sheet, which header row, which columns are invoice number, vendor, date, amount and currency. Workbooks matching no entry are recorded as sources with state `unmapped` and read no further.
+**From workbooks.** A private mapping file, one entry per workbook name pattern: the sheet, the header row, which columns are invoice number, vendor, date, and which are amounts with which role, and the workbook's decimal separator. A workbook matching no entry is a source with state `unmapped`. Cells are read with `data_only=True`: a formula's cached value. A formula cell with no cached value is an extraction marked `unevaluated`, its formula text kept, no value.
 
-**Values.** An amount is stored as a decimal (DuckDB `DECIMAL(18,2)`) parsed from the cell's text: thousands separators and a leading currency sign removed, parentheses read as negative; text that does not parse is kept and the extraction marked `unparsed`. Never a float. Currency is the cell's code or sign when present, otherwise the mapping's default, otherwise `unknown`. The raw cell text is always kept beside the parsed value.
+**Amounts.** Parsed to `DECIMAL(18,2)`, never a float. The decimal separator is `.` with `,` as thousands, unless a workbook mapping says `,`. Parentheses mean negative. A leading or trailing currency code or sign is taken as the currency; otherwise the mapping's default; otherwise `unknown`. Text that does not parse is kept, marked `unparsed`. The raw text is always kept.
 
-Every extraction carries: its evidence reference (`P1-shared-keys.md`), the field, the raw text, the parsed value, the currency, and `extraction_version`, a string naming the extractor and its rules, changed whenever they change.
+**Each extraction** carries its evidence reference, field, role (for amounts), raw text, parsed value, currency, state (`parsed`, `unparsed`, `unevaluated`) and `extraction_version`, a string naming the extractor and its rules, changed whenever they change.
+
+**`extraction_id`** is SHA-256 of: the reference in canonical form, NUL, the field name, NUL, `extraction_version`. The worked example in `p1-fixtures/expected.json` must come out exactly.
+
+## Candidates
+
+A candidate is one invoice: a normalised vendor and a normalised invoice number, both required.
+
+- **Normalisation:** Unicode NFKC, case-folded, every character that is not a letter or digit removed. `Made-Up Vendor LLC` and `made up vendor, llc` are the same vendor. Leading zeros are kept: `0999` and `999` are different invoices.
+- **Linking.** An extraction belongs to a candidate when its own row (an HTML table row or a workbook row) gives both identifiers. A message body whose candidate tables name exactly one candidate links all its amount extractions to it; one naming several links none, and each is `unassigned`. An extraction with only one identifier is `unassigned`. Nothing is guessed.
+- **PDFs.** A PDF source is linked to a candidate through its message, only when that message's body names exactly one candidate. The link is of kind `same_message` and carries no amount.
+- **Disagreement.** Amounts are compared only with the same role and the same known currency. Two `total` amounts in one currency that differ make the candidate `changed`; a subtotal and a tax never conflict with a total. An `unknown` currency is never compared. Every figure stays, each tracing to its bytes. This database never says which is right.
 
 ## The database
 
-One file, `evidence.duckdb`, with **one writer**: the `finance-evidence` program, holding the file only while it runs. Names below are required; types and extra columns are the builder's.
+One file, `evidence.duckdb`, with **one writer**: this program, holding the file only while it runs. Names below are required; types and extra columns are the builder's.
 
 | Table | One row per | Holds |
 |---|---|---|
-| `sources` | source revision | its evidence reference without locator, kind, path or key, `file_sha256` or `body_revision`, state (`extracted`, `unextracted`, `unmapped`, `failed`), first seen |
-| `extractions` | extracted value | `extraction_id`, the full evidence reference, field, raw text, parsed value, currency, `extraction_version`, extracted time |
-| `candidates` | candidate obligation | a key from vendor and invoice number as normalised text, and the current state: `pending`, `changed` |
-| `candidate_evidence` | link | candidate and extraction |
+| `sources` | source | its reference without locator, kind, `file_sha256` or body observation, kept-copy path for workbooks, state (`extracted`, `unextracted`, `unmapped`, `failed`), first seen |
+| `extractions` | extracted value | `extraction_id`, the full reference, field, role, raw text, parsed value, currency, state, `extraction_version`, `candidate_id` or `unassigned` |
+| `candidates` | invoice | `candidate_id` from the normalised vendor and number, state `pending` or `changed` |
+| `candidate_sources` | link | candidate, source, link kind (`extraction`, `same_message`) |
 | `runs` | run | start, end, counts, outcome |
 
-**Identity and retries.** `extraction_id` is SHA-256 of the evidence reference, the field and `extraction_version`. Running again over the same bytes with the same version writes nothing new. A new body revision or a new workbook copy is a new source with new extractions; the old ones stay and still resolve.
+**Retries.** Running again over the same bytes with the same `extraction_version` adds no row to `sources`, `extractions`, `candidates` or `candidate_sources`; only `runs` gains one.
 
-**Candidates.** Extractions with the same normalised vendor and invoice number support one candidate, from any mix of sources. When their amounts disagree, the candidate is `changed` and every figure stays, each tracing to its bytes. This database never says which figure is right.
-
-**No trusted amounts here.** The words "approved", "trusted" and "promoted" appear in no table or column of this database. Approval belongs to Sibyl: a later task reads Sibyl's own review receipts and shows them beside the evidence, read-only.
+**No trusted amounts here.** The words "approved", "trusted" and "promoted" appear in no table or column name.
 
 ## Snapshots
 
-At the end of each successful run, the program writes a copy to `snapshots/evidence-<UTC time>.duckdb`, through a temporary name and a rename, and updates `snapshots/current` to name it. Readers open snapshots read-only and never the live file. Keep the newest 14 snapshots; remove older ones.
+At the end of each successful run:
+
+1. Write a standalone copy, transactionally consistent, to a temporary file in `snapshots/` (DuckDB `ATTACH` of the new file and `COPY FROM DATABASE`).
+2. Open it read-only from a separate connection and check its row counts against the live file.
+3. Rename it to `snapshots/evidence-<UTC time>.duckdb`.
+4. Switch `snapshots/current`, a one-line text file naming the snapshot, by writing a temporary file and renaming it over the old.
+5. Only then remove snapshots beyond the newest 14.
+
+Readers read `current`, then open that file read-only, never the live file. A snapshot names workbook copies by path relative to the evidence folder, so restoring the evidence folder (`evidence.duckdb`, `snapshots/`, `workbooks/`) restores every citation.
 
 ## Running it
 
 - `finance-evidence run --config <file>` and `check --config <file>` (reads, extracts in memory, reports counts by source and state; writes nothing).
 - A lock, as in `bee-export`, so two runs never overlap.
-- What may be printed: counts, ids, keys, states. Never a cell's text, an amount, a vendor name or a file name.
+- What may be printed: counts, ids, keys, states. Never a cell's text, an amount, a vendor or a file name.
 
 ## Files you may change
 
-- new: everything under `finance-evidence/`; `.github/workflows/finance-evidence.yml` (install with `uv`, type-check with `mypy --strict` on `finance-evidence/src`, test with `pytest`)
+- new: everything under `finance-evidence/`; `.github/workflows/finance-evidence.yml` (install with `uv`, check types with `mypy --strict` on `finance-evidence/src`, test with `pytest`)
 - `local/README.md`: one section, "Finance evidence (off by default)"
 - `.gitignore`: only to ignore `finance-evidence/.venv`
 
-Nothing under `backend/`, `src/`, `contract/`, `agent-host/`, `bee-export/` or `mail-archive/`.
+Nothing under `backend/`, `src/`, `contract/`, `agent-host/`, `bee-export/`, `mail-archive/` or `plans/tasks/p1-fixtures/`.
 
 ## Tests
 
-All on made-up data, including the shared fixtures. Workbooks are generated by the tests with `openpyxl`; no binary fixture is committed.
+All on made-up data. The fixtures in `p1-fixtures/` are read as they are. Workbooks are generated by the tests with `openpyxl`; no binary workbook is committed.
 
-1. The shared fixtures: two messages with the same subject give two candidates' worth of evidence for invoice `1001`, amounts `4,500.00` and `5,400.00`, each tracing to its own `message_key` and `body_revision`; the candidate is `changed`.
-2. A correction: the revised body (`4,750.00`) is a new source; the first revision's extraction still resolves to its exact bytes.
-3. A retry: running twice over the same inputs writes no new rows.
-4. A version change: changing `extraction_version` gives new extractions beside the old.
-5. HTML: nested tables, `<th>` header rows, cells with line breaks, a table with no amount column (not a candidate), and the locator counting exactly as `P1-shared-keys.md` says.
-6. Amounts: `4,500.00`, `$4,500.00`, `(120.00)`, `4500`, `4.500,00` with a mapping that says so, and `TBD` (kept, `unparsed`). Each stored as a decimal or marked, never a float.
-7. A workbook: the mapped sheet and columns give extractions with the right sheet and cell; an unmapped workbook is a source marked `unmapped`; a re-copied workbook with one changed cell is a new source and the candidate shows both figures.
-8. PDFs: recorded as sources, `unextracted`, no extraction.
-9. HTML, workbook and PDF evidence for the same invoice support one candidate.
-10. Snapshots: written atomically, opened read-only by a second process while a run writes the live file, the newest 14 kept.
-11. `check` writes nothing: the database and snapshots are byte for byte as before.
-12. Two runs at once: the second exits non-zero and writes nothing.
-13. Privacy: distinctive made-up vendor names, amounts and file names appear in no printed output or log line.
-14. The adapter: the fixture implementation and a test double of the PostgreSQL one return the same records for the same input.
+Mail:
+
+1. Fixture `m1`: its three locators, texts and roles exactly as `expected.json`; the worked `extraction_id` exactly; the quoted `0999` line yields no extraction (it is not in a table).
+2. Fixtures `m1` and `m2`: one candidate for vendor `Made-Up Vendor LLC`, invoice `1001`, with totals `4,500.00` and `5,400.00` USD: `changed`. `m1`'s subtotal and tax are linked and do not conflict.
+3. `m1`'s correction: a new body observation with new extractions; the first observation's extractions still resolve to their exact bytes.
+4. Fixture `m3`: its `text` and `html` observations are two sources with one `body_revision`, each reference carrying its own `content_type`.
+5. `m2`'s PDF: a source `unextracted`, linked to the candidate as `same_message`, with no amount.
+6. A body naming two invoices: its amounts `unassigned`, its PDF linked to neither.
+7. A row with a vendor and no invoice number: `unassigned`.
+
+Workbooks:
+
+8. A mapped workbook: extractions with sheet and cell; roles and currency as mapped; a formula with a cached value read as its value; one with none `unevaluated`.
+9. Decimal separators: `4,500.00`, `$4,500.00`, `(120.00)`, `4500`; and `4.500,00` with a mapping that says `,`; `TBD` kept and `unparsed`. Each a decimal or marked; never a float.
+10. Overwrite, restart, remove: a workbook at one name gives a value; the same name overwritten with a changed cell, then a run; then the input removed. Both the old and the corrected citations open their kept copies and reproduce their values. The candidate is `changed` if they are totals that differ.
+11. An unmapped workbook: a source `unmapped`, nothing extracted, its kept copy made.
+
+Retries and snapshots:
+
+12. Run twice over the same inputs: zero new rows outside `runs`. Change `extraction_version`: new extractions beside the old.
+13. A snapshot opened read-only by a second process while a run writes the live file; a run interrupted before the pointer switch leaves `current` naming the previous, complete snapshot; one interrupted after it names the new one, which opens; pruning removes only older snapshots, only after the switch.
+14. `check` writes nothing: the database, snapshots and workbook copies byte for byte as before. Two runs at once: the second exits non-zero and writes nothing.
+15. Privacy: distinctive made-up vendors, amounts and file names appear in no printed output or log line.
+16. The adapter: the fixture implementation and a double of the PostgreSQL one return the same records for the same input, in the order the shared queries give.
 
 ## Gates
 
@@ -97,7 +124,8 @@ In `finance-evidence/`: `uv sync --frozen`, `uv run mypy --strict src`, `uv run 
 
 ## Still to be checked by the reviewer
 
-- after P1A merges, the PostgreSQL adapter against the archive on a stack with made-up mail, as `analytics_reader`
+- once P1A exists: this program's PostgreSQL adapter against P1A's PostgreSQL 17 archive holding the fixtures, as `analytics_reader`, giving the same evidence as the fixture adapter
+- a restore of the evidence folder into a clean place, then every citation in the newest snapshot reopened
 - with the owner's leave, one real run over one owner-chosen workbook copy into a throwaway folder, printing counts only
 
 ## When you finish
@@ -108,3 +136,15 @@ Replace the pull request description with: what you built, each file, the schema
 
 1. The real workbook mapping: which workbooks, sheets and columns. Kept on the owner's machine, never in this repository.
 2. Whether PDF amounts are needed for the first finance answer. If so, a PDF parser and its fixtures are a task of their own.
+
+## What changed in this brief
+
+Revised on 2026-12-01 after review:
+
+- The archive reader read "since" a hash, which cannot order anything or see a late PDF. It is now a full rescan of a consistent snapshot, with pinned queries and columns, made idempotent by the keys.
+- Workbooks are copied by hash and extracted from the copy, so an overwritten or removed input never breaks a citation.
+- Candidates need both identifiers, with normalisation pinned; amounts are compared only by role and currency; ambiguous rows stay `unassigned`; PDFs link only through an unambiguous message and carry no amount.
+- Decimal separators, unknown currencies and unevaluated formulas are specified.
+- Snapshots are verified before the pointer switches and pruned only after.
+- Literal fixtures shared with P1A replace prose.
+- Tests: 16, up from 14.

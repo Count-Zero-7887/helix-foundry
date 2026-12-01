@@ -1,0 +1,71 @@
+{
+  "account_id": "made-up-account-1",
+  "account_key": "cdccede92846e6c5d91252b3c8116af74fc6ba0a611df05b81c8b3849eadcc1b",
+  "messages": [
+    {
+      "name": "m1 first revision",
+      "immutable_id": "AAMkMadeUp0001",
+      "message_key": "m.e5acbe5e3ef05fddab43e4a5e5b54e777b3c2099327ec50c96deb0123b1eb199",
+      "subject": "Invoice 1001",
+      "from": "billing@vendor.example.com",
+      "received": "2026-01-15T09:00:00Z",
+      "content_type": "html",
+      "body": "<html><body><p>Héllo — invoice 1001 is below.</p><table><tr><th>Invoice #</th><th>Vendor</th><th>Amount</th></tr><tr><td>1001</td><td>Made-Up Vendor LLC</td><td>4,500.00 USD</td></tr><tr><td colspan=\"3\"><table><tr><th>Subtotal</th><th>Tax</th></tr><tr><td>4,200.00 USD</td><td>300.00 USD</td></tr></table></td></tr></table><blockquote><p>Earlier: invoice 0999 was 3,100.00 USD.</p></blockquote></body></html>",
+      "body_revision": "74ef22d51e49a1775662e392e5259ac557562ad5e9f74d0cb516c6d3049e2346"
+    },
+    {
+      "name": "m1 corrected revision",
+      "immutable_id": "AAMkMadeUp0001",
+      "message_key": "m.e5acbe5e3ef05fddab43e4a5e5b54e777b3c2099327ec50c96deb0123b1eb199",
+      "subject": "Invoice 1001",
+      "from": "billing@vendor.example.com",
+      "received": "2026-01-15T09:00:00Z",
+      "content_type": "html",
+      "body": "<html><body><p>Héllo — invoice 1001 is below.</p><table><tr><th>Invoice #</th><th>Vendor</th><th>Amount</th></tr><tr><td>1001</td><td>Made-Up Vendor LLC</td><td>4,750.00 USD</td></tr><tr><td colspan=\"3\"><table><tr><th>Subtotal</th><th>Tax</th></tr><tr><td>4,450.00 USD</td><td>300.00 USD</td></tr></table></td></tr></table><blockquote><p>Earlier: invoice 0999 was 3,100.00 USD.</p></blockquote></body></html>",
+      "body_revision": "09ccd5617f5125d1c2536f71203955644fde5d76fa2b99dce357ca82c0d5f7b4"
+    },
+    {
+      "name": "m2 same subject, other amount, one PDF",
+      "immutable_id": "AAMkMadeUp0002",
+      "message_key": "m.98c6e2dd7cf515d1cbdb45a09a0d673d58f07b2c191f7a6cd5c5ff2c73713bfc",
+      "subject": "Invoice 1001",
+      "from": "billing@vendor.example.com",
+      "received": "2026-01-16T10:30:00Z",
+      "content_type": "html",
+      "body": "<html><body><p>Invoice 1001 attached.</p><table><tr><th>Invoice #</th><th>Vendor</th><th>Amount</th></tr><tr><td>1001</td><td>Made-Up Vendor LLC</td><td>5,400.00 USD</td></tr></table></body></html>",
+      "body_revision": "f36221d40ee04276290a61650326c20ac481b3645c0e4b4174415d4ff3a7f4f2",
+      "attachments": [
+        {
+          "id": "AAMkMadeUpAtt01",
+          "name": "invoice-1001.pdf",
+          "content_type": "application/pdf",
+          "file": "invoice-1001.pdf",
+          "attachment_key": "a.9e4ed1a9df8b8805172142c67973629142dc528ae6201b0140c889af8284e878",
+          "file_sha256": "815077abd1ae1b4ad8eaf343816f44836e0db604c8badf798584fabe28d41c10"
+        }
+      ]
+    },
+    {
+      "name": "m3 as text",
+      "immutable_id": "AAMkMadeUp0003",
+      "message_key": "m.560cae1eb25a7531c5f8ccd88fa53570ef9baa3a3302dfb31c3aa20f15eab3a8",
+      "subject": "Invoice 1002",
+      "from": "billing@vendor.example.com",
+      "received": "2026-01-17T08:00:00Z",
+      "content_type": "text",
+      "body": "Invoice 1002 for Made-Up Vendor LLC, total 800.00 USD.",
+      "body_revision": "8da1e17033d67287c4c4b496fae91a674d692096e13b556c692dbbd81c4c712a"
+    },
+    {
+      "name": "m3 same characters as HTML",
+      "immutable_id": "AAMkMadeUp0003",
+      "message_key": "m.560cae1eb25a7531c5f8ccd88fa53570ef9baa3a3302dfb31c3aa20f15eab3a8",
+      "subject": "Invoice 1002",
+      "from": "billing@vendor.example.com",
+      "received": "2026-01-17T08:00:00Z",
+      "content_type": "html",
+      "body": "Invoice 1002 for Made-Up Vendor LLC, total 800.00 USD.",
+      "body_revision": "8da1e17033d67287c4c4b496fae91a674d692096e13b556c692dbbd81c4c712a"
+    }
+  ]
+}
