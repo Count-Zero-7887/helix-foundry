@@ -11,6 +11,7 @@ import duckdb
 
 from .mail import sql_string
 from .model import Source, canonical, digest
+from .workbooks import Mapping, matching_mappings
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -28,15 +29,20 @@ CREATE TABLE IF NOT EXISTS candidate_sources (
     PRIMARY KEY (candidate_id, source_id, link_kind));
 CREATE TABLE IF NOT EXISTS runs (
     run_id VARCHAR PRIMARY KEY, started TIMESTAMPTZ, finished TIMESTAMPTZ, counts VARCHAR, outcome VARCHAR);
-CREATE VIEW IF NOT EXISTS invoice_observations AS
+ALTER TABLE sources ADD COLUMN IF NOT EXISTS active_extraction_version VARCHAR;
+CREATE VIEW IF NOT EXISTS current_extractions AS
+    SELECT e.* FROM extractions AS e JOIN sources AS s USING (source_id)
+    WHERE s.state = 'extracted' AND e.extraction_version = s.active_extraction_version;
+CREATE OR REPLACE VIEW invoice_observations AS
     SELECT extraction_id, candidate_id, vendor, invoice_number, amount, currency, role, attribution,
-           reference, raw_text, state FROM extractions
+           reference, raw_text, state FROM current_extractions
     WHERE field = 'amount' AND candidate_id IS NOT NULL;
 """
 TABLES = (
     "sources",
     "candidates",
     "extractions",
+    "current_extractions",
     "candidate_sources",
     "runs",
     "invoice_observations",
@@ -47,8 +53,11 @@ def record(db: duckdb.DuckDBPyConnection, source: Source) -> tuple[str, set[str]
     reference = canonical(source.ref)
     source_id = digest(reference)
     db.execute(
-        """INSERT INTO sources (source_id,reference,kind,file_sha256,body_revision,path,state)
-        VALUES(?,?,?,?,?,?,?) ON CONFLICT(source_id) DO UPDATE SET state=excluded.state WHERE sources.state IS DISTINCT FROM excluded.state""",
+        """INSERT INTO sources (source_id,reference,kind,file_sha256,body_revision,path,state,active_extraction_version)
+        VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(source_id) DO UPDATE
+        SET state=excluded.state, active_extraction_version=excluded.active_extraction_version
+        WHERE sources.state IS DISTINCT FROM excluded.state
+           OR sources.active_extraction_version IS DISTINCT FROM excluded.active_extraction_version""",
         [
             source_id,
             reference,
@@ -57,6 +66,7 @@ def record(db: duckdb.DuckDBPyConnection, source: Source) -> tuple[str, set[str]
             source.ref.get("body_revision"),
             source.path,
             source.state,
+            source.version,
         ],
     )
     invoices: set[str] = set()
@@ -90,20 +100,52 @@ def record(db: duckdb.DuckDBPyConnection, source: Source) -> tuple[str, set[str]
             "INSERT INTO extractions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
             params,
         )
-    for cid in invoices:
-        db.execute(
-            "INSERT INTO candidates VALUES (?, 'pending') ON CONFLICT DO NOTHING", [cid]
-        )
-        db.execute(
-            "INSERT INTO candidate_sources VALUES (?, ?, 'extraction') ON CONFLICT DO NOTHING",
-            [cid, source_id],
-        )
     return source_id, invoices
 
 
-def update_disagreements(db: duckdb.DuckDBPyConnection) -> None:
+def resolve_legacy_versions(
+    db: duckdb.DuckDBPyConnection, html_version: str, mappings: list[Mapping]
+) -> int:
+    # Older writers kept no receipt for a parser that produced zero values. A
+    # single historical version alone cannot identify the intended interpretation.
+    sources = db.execute("""SELECT s.source_id, s.kind, s.reference->>'$.file_name',
+               list(DISTINCT e.extraction_version)
+        FROM sources AS s JOIN extractions AS e USING (source_id)
+        WHERE s.state='extracted' AND s.active_extraction_version IS NULL
+        GROUP BY ALL""").fetchall()
+    resolved = []
+    for source_id, kind, filename, versions in sources:
+        expected = html_version
+        if kind == "excel":
+            matches = matching_mappings(filename, mappings)
+            if len(matches) != 1:
+                continue
+            expected = matches[0].version
+        if versions == [expected]:
+            resolved.append((expected, source_id))
+    if resolved:
+        db.executemany(
+            "UPDATE sources SET active_extraction_version=? WHERE source_id=?", resolved
+        )
+    return len(sources) - len(resolved)
+
+
+def refresh_candidates(db: duckdb.DuckDBPyConnection) -> None:
+    db.execute("""INSERT INTO candidate_sources
+        SELECT DISTINCT candidate_id, source_id, 'extraction' FROM current_extractions
+        WHERE candidate_id IS NOT NULL ON CONFLICT DO NOTHING""")
+    db.execute("""INSERT INTO candidates
+        SELECT DISTINCT candidate_id, 'pending' FROM current_extractions
+        WHERE candidate_id IS NOT NULL ON CONFLICT DO NOTHING""")
+    db.execute("""DELETE FROM candidate_sources AS l WHERE link_kind='extraction'
+        AND NOT EXISTS (SELECT 1 FROM current_extractions AS e
+                        WHERE e.source_id=l.source_id AND e.candidate_id=l.candidate_id)""")
+    db.execute("""DELETE FROM candidates AS c WHERE NOT EXISTS (
+        SELECT 1 FROM current_extractions AS e WHERE e.candidate_id=c.candidate_id)""")
+    db.execute("""DELETE FROM candidate_sources AS l WHERE link_kind='same_message'
+        AND NOT EXISTS (SELECT 1 FROM candidates AS c WHERE c.candidate_id=l.candidate_id)""")
     db.execute("""UPDATE candidates SET state = CASE WHEN candidate_id IN (
-        SELECT candidate_id FROM extractions WHERE attribution='authored' AND state='parsed'
+        SELECT candidate_id FROM current_extractions WHERE attribution='authored' AND state='parsed'
           AND currency <> 'unknown' AND amount IS NOT NULL AND candidate_id IS NOT NULL
         GROUP BY candidate_id, role, currency HAVING count(DISTINCT amount)>1
     ) THEN 'changed' ELSE 'pending' END""")

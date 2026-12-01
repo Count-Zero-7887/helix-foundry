@@ -2,11 +2,16 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { link, mkdir, open, unlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { ArchiveFailure, during } from "./diagnostic.ts";
 
 const digest = (bytes: Buffer) =>
   createHash("sha256").update(bytes).digest("hex");
 
-export class PdfDigestConflict extends Error {}
+export class PdfDigestConflict extends ArchiveFailure {
+  constructor() {
+    super("pdf_digest_conflict", "archive PDF digest conflict");
+  }
+}
 
 type Published = { sha256: string; path: string; size: number };
 const publishing = new Map<string, Promise<Published>>();
@@ -16,7 +21,7 @@ export async function storePdf(dir: string, bytes: Buffer): Promise<Published> {
   const key = resolve(dir, sha256);
   const active = publishing.get(key);
   if (active) return active;
-  const result = publish(dir, bytes, sha256);
+  const result = during("pdf_storage", () => publish(dir, bytes, sha256));
   publishing.set(key, result);
   try {
     return await result;
@@ -60,7 +65,7 @@ async function publish(
       );
       try {
         if (digest(await existing.readFile()) !== sha256)
-          throw new PdfDigestConflict("archive PDF digest conflict");
+          throw new PdfDigestConflict();
       } finally {
         await existing.close();
       }

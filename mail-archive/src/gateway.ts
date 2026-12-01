@@ -1,4 +1,5 @@
 import { object, identifier, string } from "./config.ts";
+import { ArchiveFailure, during } from "./diagnostic.ts";
 export const listingSelect =
   "id,from,subject,receivedDateTime,isDraft,hasAttachments,parentFolderId";
 export const attachmentSelect = "id,name,contentType,size,isInline";
@@ -9,14 +10,18 @@ export const deltaPath = (folder: string) =>
   "/me/mailFolders/" + segment(folder) + "/messages/delta";
 export const messagePath = (id: string) => "/me/messages/" + segment(id);
 export const attachmentsPath = (id: string) => messagePath(id) + "/attachments";
-export class GatewayError extends Error {
+export class GatewayError extends ArchiveFailure {
   status: number;
   constructor(status: number) {
-    super("gateway request unsuccessful");
+    super("gateway", "gateway request unsuccessful");
     this.status = status;
   }
 }
-export class RetryLater extends Error {}
+export class RetryLater extends ArchiveFailure {
+  constructor() {
+    super("gateway");
+  }
+}
 export function continuation(link: unknown, path: string) {
   const u = new URL(string(link));
   if (
@@ -102,32 +107,37 @@ export class Gateway {
   read(path: string, query: Record<string, string> = {}, delta = false) {
     const prefer =
       'IdType="ImmutableId"' + (delta ? ", odata.maxpagesize=50" : "");
-    return this.post(this.readUrl, {
-      method: "GET",
-      path,
-      query,
-      headers: { Prefer: prefer },
-      cred: "outlook",
-    });
+    return during("gateway", () =>
+      this.post(this.readUrl, {
+        method: "GET",
+        path,
+        query,
+        headers: { Prefer: prefer },
+        cred: "outlook",
+      }),
+    );
   }
   async file(id: string, attachment: string) {
-    const body = await this.post(this.fileUrl, {
-      path: attachmentsPath(id) + "/" + segment(attachment) + "/$value",
-    });
-    const b64 = string(body.b64);
+    const body = await during("gateway", () =>
+      this.post(this.fileUrl, {
+        path: attachmentsPath(id) + "/" + segment(attachment) + "/$value",
+      }),
+    );
+    const b64 = body.b64;
     const size = body.size;
     if (
       typeof size !== "number" ||
+      typeof b64 !== "string" ||
       !Number.isSafeInteger(size) ||
       size < 0 ||
       size > 20 * 1024 * 1024 ||
       b64.length !== 4 * Math.ceil(size / 3) ||
       !/^[A-Za-z0-9+/]*={0,2}$/.test(b64)
     )
-      throw new Error("invalid file response");
+      throw new ArchiveFailure("gateway", "invalid file response");
     const bytes = Buffer.from(b64, "base64");
     if (bytes.length !== size || bytes.toString("base64") !== b64)
-      throw new Error("invalid file content");
+      throw new ArchiveFailure("gateway", "invalid file content");
     return bytes;
   }
   async folders(names: string[]) {
@@ -150,10 +160,17 @@ export class Gateway {
         });
         const matches = values(response).filter((f) => f.displayName === name);
         if (matches.length !== 1 || response["@odata.nextLink"])
-          throw new Error("ambiguous or missing folder");
+          throw new ArchiveFailure(
+            "folder_selection",
+            "ambiguous or missing folder",
+          );
         id = identifier(matches[0]!.id);
       }
-      if (result.has(id)) throw new Error("duplicate resolved folder");
+      if (result.has(id))
+        throw new ArchiveFailure(
+          "folder_selection",
+          "duplicate resolved folder",
+        );
       result.set(id, name);
     }
     return result;

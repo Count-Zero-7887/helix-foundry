@@ -312,6 +312,10 @@ Run `uv run --frozen finance-evidence check --config /path/to/config.json` for a
 
 Read `snapshots/current` and open its named DuckDB file read-only. Each amount in `invoice_observations` has the observed supplier and invoice, amount, currency, role, authorship and exact source reference for Claude’s Fusion check. `extractions.candidate_id IS NULL` identifies unassigned evidence. PDF sources carry their digest and archive-relative path. Keep the evidence directory (including the workbook copies), the Outlook archive database, and its PDF directory together when backing up and restoring citations. Sibyl owns its reviewed amounts and controls promotion to its ledger.
 
+Each source revision contributes the interpretation from its last successful scan. If a parser or workbook mapping reads the same bytes differently, `invoice_observations` uses the new interpretation. The `extractions` table retains every version for audit. A new email body or revised workbook is a distinct source revision, so conflicting amounts from those revisions can still flag an invoice as `changed`.
+
+On upgrade, an archived source that was absent from the scan can use its sole recorded parser version if it matches the configured HTML parser and currency or the workbook’s intended mapping. Otherwise the run reports `sources_needing_rescan`. To resolve those sources, rescan the archived mail or restore the saved workbook to the input folder under its original filename and select its intended mapping. Until the current interpretation is known, earlier extractions remain available for audit and are excluded from current comparisons.
+
 ## Ports
 
 The site must stay on `http://localhost:3000` and the store on `http://localhost:8333`: the site refuses any other host, and documents upload to the address Foundry signs. To move them, edit `local/compose.yaml`:
@@ -375,3 +379,13 @@ This optional service archives selected Outlook messages in PostgreSQL and saves
 Use a private directory outside this checkout for the files named in `compose.archive.yaml`. Set `ARCHIVE_SECRETS_DIR` to its absolute path. Copy `archive/config.example.json` to `archive.json` there and choose folders, history, protected and included senders, and a PDF policy. The example is disabled. Put the two private gateway HTTPS addresses in separate `read-gateway` and `file-gateway` files. Supply distinct database passwords in `admin-password`, `writer-password`, `foundry-reader-password` and `analytics-reader-password`. Put the writer connection URI for database `archive` on host `archive-db` in `writer-dsn`, using role `archive_writer` and its URL-encoded password. Allow the designated container users to read their mounted files and restrict the parent directory to the owner. The initialization script creates the roles on the first start of the database volume.
 
 From `local/`, use `docker compose -f compose.yaml -f compose.archive.yaml run --rm mail-archive migrate --config /run/secrets/archive-config` to apply migrations after enabling the chosen configuration. Substitute `check` for a read-only preview and `run` for one capture pass. Repeat runs drain pending work and preserve the original citations. A partial pass can be resumed with the same command. Back up the archive database and PDF volume together. Gateways and database credentials stay in their secret files.
+
+On failure, the archiver writes `mail-archive failed: <code>` to standard error and exits with status 1. The code identifies what to inspect without logging the underlying error text.
+
+| Code                                              | What to inspect                                                                                                                              |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `usage`, `settings`                               | Check the command and `--config` argument, then the configuration and mounted secret files.                                                  |
+| `database`, `archive_busy`                        | Check archive database connectivity and migrations. For `archive_busy`, allow the active operation to finish and retry.                      |
+| `gateway`, `folder_selection`, `mailbox_mismatch` | Check gateway access, the selected folders, or the account bound to this archive, according to the code.                                     |
+| `pdf_storage`, `pdf_digest_conflict`              | Check the PDF mount and available space. For a digest conflict, preserve the existing file and verify its bytes against the expected digest. |
+| `archive`                                         | The failure has no more specific category. Use the run outcome and counts when available to narrow the affected step.                        |

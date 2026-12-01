@@ -20,6 +20,8 @@ from openpyxl.utils import get_column_letter
 
 from .model import Invoice, Source, canonical, digest, value
 
+VERSION = "p1b-xlsx-1"
+
 
 @dataclass(frozen=True)
 class Mapping:
@@ -54,6 +56,21 @@ class Mapping:
             and not re.fullmatch("[A-Z]{3}", self.currency)
         ):
             raise ValueError("invalid workbook mapping")
+
+    @property
+    def version(self) -> str:
+        rules = [
+            self.sheet,
+            self.header_row,
+            sorted(self.columns.items()),
+            self.separator,
+            self.currency,
+        ]
+        return f"{VERSION}-{digest(canonical(rules))}"
+
+
+def matching_mappings(name: str, mappings: list[Mapping]) -> list[Mapping]:
+    return [m for m in mappings if fnmatch.fnmatchcase(name, m.pattern)]
 
 
 def keep(path: Path, root: Path) -> tuple[str, Path]:
@@ -143,21 +160,17 @@ def extract(path: Path, root: Path | None, mappings: list[Mapping]) -> Source:
     source = Source(
         {"kind": "excel", "file_sha256": sha, "file_name": path.name},
         "unmapped",
-        "p1b-xlsx-1",
+        VERSION,
         relative,
     )
-    matches = [m for m in mappings if fnmatch.fnmatchcase(path.name, m.pattern)]
+    matches = matching_mappings(path.name, mappings)
     if not matches:
         return source
     if len(matches) != 1:
         raise ValueError("multiple workbook mappings")
     m = matches[0]
     # A mapping change is a new interpretation, even for identical workbook bytes.
-    source.version += "-" + digest(
-        canonical(
-            [m.sheet, m.header_row, sorted(m.columns.items()), m.separator, m.currency]
-        )
-    )
+    source.version = m.version
     with (
         closing(
             load_workbook(inputs[0], read_only=True, data_only=False, keep_links=False)

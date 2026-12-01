@@ -66,7 +66,7 @@ One file, `evidence.duckdb`, with **one writer**: this program, holding the file
 
 **No trusted amounts here.** The words "approved", "trusted" and "promoted" appear in no table or column name.
 
-**For the accuracy check.** Each snapshot holds `invoice_observations`: one row per amount extraction linked to a candidate, with the vendor and invoice number as the source wrote them, the amount, currency, role, attribution, and the evidence reference. Claude checks these against Oracle Fusion in a later step, outside this program; this task only publishes them.
+**For the accuracy check.** Each snapshot holds `invoice_observations`, with one row per linked amount from each source revision’s current interpretation. It includes the vendor and invoice number as the source wrote them, amount, currency, role, attribution and evidence reference. Use the same current interpretations to decide whether an invoice is `changed`. Reprocessing the same bytes can supersede an earlier interpretation, including when the new rules yield zero values. The `extractions` table keeps all parser versions for audit. A revised email body or workbook has its own source identity and can still establish a disagreement. Claude checks the published observations against Oracle Fusion in a later step.
 
 ## Snapshots
 

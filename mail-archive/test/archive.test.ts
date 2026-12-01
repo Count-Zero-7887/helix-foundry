@@ -40,6 +40,17 @@ async function run(h: Harness, overrides: Record<string, unknown> = {}) {
 async function complete(h: Harness, overrides: Record<string, unknown> = {}) {
   assert.equal((await run(h, overrides)).outcome, "complete");
 }
+async function expectFailure(h: Harness, code: string) {
+  const diagnostics: string[] = [];
+  const result = await runArchive(
+    h.client,
+    h.gateway(),
+    (await h.config()).cfg,
+    (item) => diagnostics.push(item),
+  );
+  assert.equal(result.outcome, "failed");
+  assert.deepEqual(diagnostics, [code]);
+}
 const archiveTables = [
   "messages",
   "bodies",
@@ -87,7 +98,7 @@ test("1–3. The off switch, read-only preview, account binding and folder check
   ]) {
     h.mailbox.folderNames = names;
     h.mailbox.records = [];
-    assert.equal((await run(h)).outcome, "failed");
+    await expectFailure(h, "folder_selection");
     assert(
       !h.mailbox.records.some((r) => r.payload.path.includes("/messages")),
     );
@@ -115,7 +126,7 @@ test("1–3. The off switch, read-only preview, account binding and folder check
   assert.deepEqual(await state(h, [...archiveTables, "scans"]), beforePreview);
   h.mailbox.records = [];
 
-  assert.equal((await run(h)).outcome, "failed");
+  await expectFailure(h, "mailbox_mismatch");
   assert.deepEqual(
     h.mailbox.records.map((r) => r.payload.path),
     ["/me"],
@@ -541,7 +552,7 @@ test("22. Preserve existing bytes and mark collision as failed", async (t) => {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, "unrelated bytes");
   h.mailbox.put(fixtureMail(2));
-  assert.equal((await run(h)).outcome, "failed");
+  await expectFailure(h, "pdf_digest_conflict");
   assert.equal(await readFile(path, "utf8"), "unrelated bytes");
   assert.deepEqual(
     (await tableRows(h, "attachments")).map((a) => a.file_state),
@@ -554,7 +565,7 @@ test("23. Retry a pending PDF after the destination becomes writable again", asy
   const h = await setup(t);
   await writeFile(h.raw.pdf_dir, "synthetic unavailable mount");
   h.mailbox.put(fixtureMail(2));
-  assert.equal((await run(h)).outcome, "failed");
+  await expectFailure(h, "pdf_storage");
   assert.equal((await tableRows(h, "attachments"))[0]!.file_state, "pending");
   assert.equal(await count(h, "files"), 0);
   await unlink(h.raw.pdf_dir);
@@ -583,7 +594,7 @@ test("11, 23. Restart before PDF download and after file publication but before 
     "CREATE FUNCTION archive.simulate_interrupt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test interruption'; END $$; CREATE TRIGGER interrupt_files BEFORE INSERT ON archive.files FOR EACH ROW EXECUTE FUNCTION archive.simulate_interrupt()",
   );
   h.mailbox.intercept = undefined;
-  assert.equal((await run(h)).outcome, "failed");
+  await expectFailure(h, "database");
   assert.deepEqual(await readFile(path), fixturePdf);
   const inode = (await stat(path)).ino;
   assert.equal(await count(h, "files"), 0);
@@ -618,10 +629,10 @@ test("27–29. CLI privacy over actual local TLS; gateway addresses never reach 
   h.mailbox.put(item);
   await complete(h);
   const { path } = await h.config();
-  const invoke = () =>
+  const invoke = (command: "check" | "run", nodeArgs: string[] = []) =>
     promisify(execFile)(
       process.execPath,
-      ["src/cli.ts", "check", "--config", path],
+      [...nodeArgs, "src/cli.ts", command, "--config", path],
       {
         cwd: new URL("../", import.meta.url),
         timeout: 15000,
@@ -630,20 +641,64 @@ test("27–29. CLI privacy over actual local TLS; gateway addresses never reach 
     );
   // PGlite serves one client at a time. Let the CLI open its read-only binding check.
   await h.client.end();
-  const success = await invoke();
+  const success = await invoke("check");
   assert.equal(JSON.parse(success.stdout).outcome, "complete");
+  assert.equal(success.stderr, "");
   h.mailbox.intercept = ({ payload }) =>
-    payload.path === "/me" ? rejected(400) : undefined;
-  let failureText = "";
-  await assert.rejects(
-    invoke(),
-    (e: Error & { stdout?: string; stderr?: string }) => {
-      failureText = (e.stdout ?? "") + (e.stderr ?? "");
-      assert.match(failureText, /failed/);
-      return true;
-    },
+    payload.path === "/me"
+      ? { status: 400, body: { error: { code: "UNIQUE_PRIVATE_VENDOR_CODE" } } }
+      : undefined;
+  const outputs = [success.stdout];
+  for (const command of ["check", "run"] as const) {
+    await assert.rejects(
+      invoke(command),
+      (e: Error & { code: number; stdout: string; stderr: string }) => {
+        assert.equal(e.code, 1);
+        assert.equal(e.stderr, "mail-archive failed: gateway\n");
+        if (command === "check") {
+          assert.equal(e.stdout, "");
+        } else {
+          const report = JSON.parse(e.stdout);
+          assert.deepEqual(Object.keys(report).sort(), ["counts", "outcome"]);
+          assert.equal(report.outcome, "failed");
+          assert.equal(report.counts.requests, 1);
+        }
+        outputs.push(e.stdout, e.stderr);
+        return true;
+      },
+    );
+  }
+  h.mailbox.intercept = () => rejected(403);
+  const partial = await invoke("run");
+  assert.equal(JSON.parse(partial.stdout).outcome, "partial");
+  assert.equal(partial.stderr, "");
+  // Simulate an idle socket error on a connected pg client just before cleanup.
+  // Check a successful preview and a failed run with a pending gateway diagnostic.
+  const disconnect = join(h.dir, "disconnect.mjs");
+  await writeFile(
+    disconnect,
+    `
+    import { Client } from ${JSON.stringify(import.meta.resolve("pg"))};
+    const end = Client.prototype.end;
+    Client.prototype.end = function (...args) {
+      this.connection.emit("error", new Error("UNIQUE_PRIVATE_DATABASE"));
+      return end.apply(this, args);
+    };
+  `,
   );
-  for (const text of [success.stdout + success.stderr, failureText]) {
+  for (const command of ["check", "run"] as const) {
+    h.mailbox.intercept = command === "run" ? () => rejected(400) : undefined;
+    await assert.rejects(
+      invoke(command, ["--import", disconnect]),
+      (e: Error & { code: number; stdout: string; stderr: string }) => {
+        assert.equal(e.code, 1);
+        assert.equal(e.stdout, "");
+        assert.equal(e.stderr, "mail-archive failed: database\n");
+        return true;
+      },
+    );
+  }
+  for (const text of outputs) {
     for (const marker of [
       "UNIQUE_PRIVATE",
       "test-read-secret",

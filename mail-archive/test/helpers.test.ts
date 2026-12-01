@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import {
   mkdtemp,
   readFile,
@@ -12,6 +13,45 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { renderBody } from "../src/render.ts";
 import { storePdf } from "../src/pdf.ts";
+
+test("CLI diagnostics for invocation, settings and database failures contain only fixed labels", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "private-archive-"));
+  const settings = join(dir, "PRIVATE_CONFIG_NAME");
+  const dsn = join(dir, "PRIVATE_DSN_NAME");
+  const failed = (args: string[], code: string) => {
+    const result = spawnSync(process.execPath, ["src/cli.ts", ...args], {
+      cwd: new URL("../", import.meta.url),
+      encoding: "utf8",
+      timeout: 10000,
+    });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.equal(result.stderr, "mail-archive failed: " + code + "\n");
+  };
+  const args = ["migrate", "--config", settings];
+  try {
+    failed(["PRIVATE_COMMAND"], "usage");
+    failed(args, "settings");
+    await writeFile(settings, "{ PRIVATE_MALFORMED_INPUT }");
+    failed(args, "settings");
+    await writeFile(
+      settings,
+      JSON.stringify({
+        enabled: true,
+        folders: ["inbox"],
+        archive_dsn_file: dsn,
+        read_gateway_file: "unused",
+        file_gateway_file: "unused",
+        pdf_dir: "unused",
+      }),
+    );
+    failed(args, "settings");
+    await writeFile(dsn, "postgresql://[PRIVATE_INVALID_CONNECTION_STRING");
+    failed(args, "database");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test("nested rows, link text and mail quotation boundaries", async () => {
   const fixture = new URL("../../plans/tasks/p1-fixtures/", import.meta.url);
@@ -61,7 +101,6 @@ test("concurrent publication reuses verified bytes; conflict preserves existing 
 });
 
 test("a process exit after linking a PDF leaves no staging file after replay", async () => {
-  const { spawnSync } = await import("node:child_process");
   const dir = await mkdtemp(join(tmpdir(), "helix-pdf-replay-"));
   const publisher = new URL("../src/pdf.ts", import.meta.url).href;
   const interruptAfterLink = `
