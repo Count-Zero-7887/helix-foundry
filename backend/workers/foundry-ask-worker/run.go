@@ -26,6 +26,7 @@ import (
 	"github.com/helixdb/helix-foundry/backend/sourceaccess"
 	foundrystore "github.com/helixdb/helix-foundry/backend/store"
 	"github.com/helixdb/helix-foundry/backend/store/model"
+	"github.com/helixdb/helix-foundry/backend/subscriptiondraft"
 )
 
 // flushEvery is how often a running question's new events are stored.
@@ -96,6 +97,7 @@ func permanent(message string, err error) error {
 // result, and what it spent either way.
 type attempt struct {
 	outcome model.FoundryQuestionOutcome
+	started bool
 }
 
 // runner runs one attempt of a question.
@@ -109,7 +111,8 @@ type runner struct {
 	boosts ports.Boosts
 	agent  agent
 	// ai resolves, every attempt, the model and key the question runs on.
-	ai resolver
+	ai           resolver
+	subscription *ontologyagent.SubscriptionDrafts
 	// proxy is the pod's read-only proxy: each attempt registers its binding
 	// on it for the attempt's life.
 	proxy    *graphproxy.ReadProxy
@@ -149,10 +152,12 @@ func (r *runner) run(ctx context.Context, q *model.FoundryQuestion, lost func())
 	if info.GetContractVersion() != ontologyagent.ContractVersion {
 		return a, permanent(fmt.Sprintf("the ontology agent speaks contract %s, not %s", info.GetContractVersion(), ontologyagent.ContractVersion), nil)
 	}
-	resolved, err := r.ai.ResolveServed(ctx, q.WorkspaceID, info.GetProviders())
+	resolved, closeModel, err := r.resolveAsk(ctx, q, info)
 	if err != nil {
-		c := ai.ResolveFailure(err).Logged(ctx, err)
-		return a, &failure{Message: c.Message, Permanent: c.Permanent, Err: err}
+		return a, err
+	}
+	if closeModel != nil {
+		defer closeModel()
 	}
 	held, err := r.granted(ctx, q)
 	if err != nil {
@@ -210,6 +215,9 @@ func (r *runner) run(ctx context.Context, q *model.FoundryQuestion, lost func())
 		return a, permanent("the question could not be sent to the agent", err)
 	}
 	if err := r.ask(ctx, q, body, resolved, lost, a); err != nil {
+		if q.AskRuntime == "codex" && a.started {
+			return a, permanent("the paired ChatGPT question was interrupted before its answer was recorded; ask again to retry", err)
+		}
 		return a, err
 	}
 	// A grantee whose grants were taken away while it ran gets no answer, and
@@ -223,6 +231,45 @@ func (r *runner) run(ctx context.Context, q *model.FoundryQuestion, lost func())
 		return a, err
 	}
 	return a, nil
+}
+
+func (r *runner) resolveAsk(ctx context.Context, q *model.FoundryQuestion, info *agentv1.GetInfoResponse) (ai.Resolved, func(), error) {
+	switch q.AskRuntime {
+	case "":
+		resolved, err := r.ai.ResolveServed(ctx, q.WorkspaceID, info.GetProviders())
+		if err != nil {
+			c := ai.ResolveFailure(err).Logged(ctx, err)
+			return ai.Resolved{}, nil, &failure{Message: c.Message, Permanent: c.Permanent, Err: err}
+		}
+		return resolved, nil, nil
+	case "codex":
+	default:
+		return ai.Resolved{}, nil, permanent("unknown question runtime", nil)
+	}
+	b := r.subscription
+	if q.Grantee != nil || b == nil || b.OpenAsk == nil || !info.GetPrivateModelHosts() || !slices.Contains(info.GetProviders(), string(ontologyagent.KindOpenAICompatible)) {
+		return ai.Resolved{}, nil, permanent("this question cannot use a paired ChatGPT helper", nil)
+	}
+	if q.LastSeq != 0 {
+		return ai.Resolved{}, nil, permanent("the previous ChatGPT attempt was interrupted; ask again to start another", nil)
+	}
+	name, capability, release, err := b.OpenAsk(ctx, q.WorkspaceID, q.ID)
+	if err != nil {
+		return ai.Resolved{}, nil, permanent("the paired ChatGPT helper is unavailable; check the helper and ask again", err)
+	}
+	if !subscriptiondraft.ValidAskModel(name) {
+		if release != nil {
+			release()
+		}
+		return ai.Resolved{}, nil, permanent("the paired ChatGPT helper needs an explicit model for Ask", nil)
+	}
+	return ai.Resolved{
+		Settings: ai.Settings{
+			Provider: ai.Compatible{BaseURL: b.BaseURL, API: ai.CompatChatCompletions, MaxCallsInFlight: 1},
+			Models:   ai.Roles{Ask: ai.Model{Name: name, Price: ai.PriceFree{}}},
+		},
+		Key: ontologyagent.NewModelKey(capability), CallTimeout: time.Duration(r.cfg.Foundry.Ask.MaxWallSecs) * time.Second,
+	}, release, nil
 }
 
 // noLongerGranted fails a grantee's question its grants no longer cover.
@@ -568,9 +615,10 @@ func (r *runner) ask(ctx context.Context, q *model.FoundryQuestion, request []by
 	})
 	stopFlushing()
 	<-flushing
-	// Until a result says what it spent, an attempt that started is charged its cap.
-	if events.started() {
-		a.outcome.Spend.USDMicros = q.MaxUSDMicros
+	// A subscription call uses plan quota. Only a metered call reserves dollars.
+	a.started = events.started()
+	if a.started {
+		a.outcome.Spend.USDMicros = q.AttemptReservationMicros()
 	}
 	flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
 	defer cancel()
@@ -601,19 +649,26 @@ func (r *runner) ask(ctx context.Context, q *model.FoundryQuestion, request []by
 	case ontologyagent.AskCannotAnswer:
 		a.outcome.Status = model.FoundryQuestionCannotAnswer
 	case ontologyagent.AskBudgetExhausted:
-		a.outcome.Status, a.outcome.Error = model.FoundryQuestionFailed, fmt.Sprintf(
-			"the question reached its limit of $%.2f, %d steps or %d seconds before an answer; ask something narrower",
-			float64(q.MaxUSDMicros)/1e6, cfg.MaxSteps, cfg.MaxWallSecs)
+		a.outcome.Status = model.FoundryQuestionFailed
+		if q.AskRuntime == "codex" {
+			a.outcome.Error = fmt.Sprintf("the ChatGPT question reached its limit of %d steps or %d seconds before an answer; ask something narrower", cfg.MaxSteps, cfg.MaxWallSecs)
+		} else {
+			a.outcome.Error = fmt.Sprintf("the question reached its limit of $%.2f, %d steps or %d seconds before an answer; ask something narrower",
+				float64(q.MaxUSDMicros)/1e6, cfg.MaxSteps, cfg.MaxWallSecs)
+		}
 	default:
-		a.outcome.Status, a.outcome.Error = model.FoundryQuestionFailed, failureMessage(ctx, resolved, result.Failure)
+		a.outcome.Status, a.outcome.Error = model.FoundryQuestionFailed, failureMessage(ctx, q.AskRuntime, resolved, result.Failure)
 	}
 	return nil
 }
 
 // failureMessage words, for the user, why a question failed: a model call's
 // failure as its provider's copy says, the rest as failureMessages do.
-func failureMessage(ctx context.Context, resolved ai.Resolved, f ontologyagent.AskFailure) string {
+func failureMessage(ctx context.Context, runtime string, resolved ai.Resolved, f ontologyagent.AskFailure) string {
 	if m, ok := f.ModelFailure(); ok {
+		if runtime == "codex" {
+			return "the paired ChatGPT helper reported " + string(m) + "; check the helper and ask again"
+		}
 		return ai.AskFailure(resolved, m).Logged(ctx, fmt.Errorf("the question's model failed: %s", m)).Message
 	}
 	return failureMessages[f]

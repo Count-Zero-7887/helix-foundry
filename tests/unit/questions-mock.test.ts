@@ -171,6 +171,14 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("mock questions", () => {
+  it("rejects an unknown runtime and keeps paired Ask local", async () => {
+    expect((await ask({ askRuntime: "unknown" })).status).toBe(400);
+    const hosted = await ask({ askRuntime: "codex" });
+    expect(hosted.status).toBe(400);
+    expect(JSON.stringify(hosted.body)).toContain(
+      "FOUNDRY_AGENT_HOSTS_LOCAL_ONLY",
+    );
+  });
   it("answers from the load: events by afterSeq, a result with citations, spend settled", async () => {
     const { load, doc } = await loaded();
     Object.assign(config, { askStepMs: 100 });

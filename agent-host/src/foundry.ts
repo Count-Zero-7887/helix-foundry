@@ -9,8 +9,19 @@ export type DraftJob = {
   job_id: string;
   generation_id: string;
   workspace_id: string;
+  ask?: boolean;
   request: DraftRequest;
 };
+
+export const draftModelAlias = "chatgpt-subscription";
+/** Ask must name an actual model that the helper can verify at thread/start. */
+export function isPinnedAskModel(model?: string): model is string {
+  return (
+    typeof model === "string" &&
+    model !== draftModelAlias &&
+    /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(model)
+  );
+}
 
 /** A runtime a helper runs: the CLI it drives. */
 export type Runtime = "claude_code" | "codex" | "grok";
@@ -94,9 +105,11 @@ export class FoundryError extends Error {
 export class Foundry {
   readonly base: string;
   readonly token: string;
-  constructor(base: string, token = "") {
+  readonly askModel?: string;
+  constructor(base: string, token = "", askModel?: string) {
     this.base = base.replace(/\/+$/, "");
     this.token = token;
+    if (isPinnedAskModel(askModel)) this.askModel = askModel;
   }
 
   /** The URL the CLI calls Foundry's tools at. */
@@ -207,7 +220,11 @@ export class Foundry {
   }
 
   claimDraft(signal: AbortSignal) {
-    return this.call<DraftJob>("/agent-host/draft/claim", {}, signal);
+    return this.call<DraftJob>(
+      "/agent-host/draft/claim",
+      { ask_model: this.askModel },
+      signal,
+    );
   }
 
   async activeDraft(id: string, signal: AbortSignal) {

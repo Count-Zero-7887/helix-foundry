@@ -44,6 +44,8 @@ type FoundryQuestion struct {
 	// ThreadID is the first question of its thread; a new thread's is its own ID.
 	ThreadID string
 	Question string
+	// AskRuntime is empty for the workspace provider, "codex" for the paired helper.
+	AskRuntime string
 	// Focus is what the user asked about, passed to the agent as it came;
 	// nil when the question has none.
 	Focus json.RawMessage
@@ -81,6 +83,16 @@ type FoundryQuestion struct {
 	CreatedAt  time.Time
 	StartedAt  *time.Time
 	FinishedAt *time.Time
+}
+
+// AttemptReservationMicros is the most an attempt may charge the workspace.
+// Paid-provider attempts can spend up to the engine's cap. Subscription
+// attempts use the owner's plan and carry no additional API charge.
+func (q *FoundryQuestion) AttemptReservationMicros() int64 {
+	if q.AskRuntime == "codex" {
+		return 0
+	}
+	return q.MaxUSDMicros
 }
 
 // FoundryQuestionEvent is one event of a question's run, in its order.

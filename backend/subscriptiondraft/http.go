@@ -59,6 +59,7 @@ type request struct {
 }
 
 var errInvalid = errors.New("invalid draft response")
+var errModel = errors.New("model is not bound to this capability")
 
 // Only native calls from the current request can be handed back to the
 // generation engine. Tool arguments stay as JSON strings for its dispatcher.
@@ -146,11 +147,15 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
 	var req request
-	if err != nil || json.Unmarshal(raw, &req) != nil || req.Model != Model || len(req.Messages) == 0 {
+	if err != nil || json.Unmarshal(raw, &req) != nil || len(req.Messages) == 0 {
 		draftError(w, http.StatusBadRequest, "invalid_draft_request")
 		return
 	}
 	result, err := b.complete(r.Context(), token, raw, req)
+	if errors.Is(err, errModel) {
+		draftError(w, http.StatusBadRequest, "invalid_draft_request")
+		return
+	}
 	if err != nil {
 		status := http.StatusServiceUnavailable
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -173,7 +178,7 @@ func draftError(w http.ResponseWriter, status int, code string) {
 }
 
 func respond(w http.ResponseWriter, req request, result Result) {
-	body := map[string]any{"id": "chatcmpl-" + newID(), "created": time.Now().Unix(), "model": Model}
+	body := map[string]any{"id": "chatcmpl-" + newID(), "created": time.Now().Unix(), "model": req.Model}
 	message := map[string]any{"role": "assistant", "content": result.Message.Content}
 	reason := "stop"
 	if len(result.Message.ToolCalls) > 0 {

@@ -65,6 +65,7 @@ const configure = (config: {
     // Its Codex's version: the oldest Foundry runs (0.169.0) by default.
     codexVersion?: string;
     codexDraft?: boolean;
+    askModel?: string;
   }[];
   automationStepMs?: number;
 }) =>
@@ -1906,4 +1907,96 @@ test("chooses ChatGPT for one ontology draft without changing the workspace runt
   await expect(page).toHaveURL(/\/generations\//);
   const settings = await (await page.request.get(agent)).json();
   expect(settings.runtime.runtime).toBe("api");
+});
+
+test("asks the graph through the paired helper for one question", async ({
+  page,
+}) => {
+  await configure({ loadStepMs: 50, askStepMs: 25 });
+  await uploadAndLoadContract(page);
+  const explore = "/explore/ont_acme_contracts";
+  await page.goto(explore);
+  await expect(page.getByRole("link", { name: "Ask the graph" })).toHaveCount(
+    0,
+  );
+  await configure({
+    aiDefault: false,
+    agentHosts: [
+      { name: "Library helper", runtimes: ["codex"], codexDraft: true },
+    ],
+  });
+  const agent = "/papi/v1/workspaces/ws_acme/foundry/agent/runtime";
+  const consent = await page.request.patch(agent, {
+    data: { runtime: "api", confirmCodex: true },
+    headers: {
+      origin: new URL(page.url()).origin,
+      "x-helix-csrf": await csrfToken(page),
+    },
+  });
+  expect(consent.status()).toBe(200);
+  await page.reload();
+  expect((await (await page.request.get(agent)).json()).runtime).toMatchObject({
+    codexDraftAvailable: true,
+    codexAskAvailable: false,
+  });
+  await expect(page.getByRole("link", { name: "Ask the graph" })).toHaveCount(
+    0,
+  );
+  await configure({
+    agentHosts: [
+      {
+        name: "Library helper",
+        runtimes: ["codex"],
+        codexDraft: true,
+        askModel: "fixture-chat-model",
+      },
+    ],
+  });
+  await page.reload();
+  await page.getByRole("link", { name: "Ask the graph" }).click();
+  const form = page.getByRole("form", { name: "Ask a question" });
+  const model = form.getByRole("combobox", { name: "Answer with" });
+  await expect(model).toHaveText(/Workspace default/);
+  await form
+    .getByRole("textbox", { name: "Question" })
+    .fill("Which customers have invoices?");
+  const send = form.getByRole("button", { name: "Ask", exact: true });
+  await expect(send).toBeDisabled();
+  await choose(model, "ChatGPT via paired helper");
+  await expect(
+    form.getByText(/ChatGPT will receive this question/),
+  ).toBeVisible();
+  const submitted = page.waitForResponse(
+    (r) => r.request().method() === "POST" && r.url().endsWith("/questions"),
+  );
+  await send.click();
+  const response = await submitted;
+  expect(response.status()).toBe(200);
+  expect(response.request().postDataJSON().askRuntime).toBe("codex");
+  const question = (await response.json()).question;
+  expect(question.askRuntime).toBe("codex");
+  await expect(
+    page
+      .getByRole("article", { name: /Which customers/ })
+      .getByText("ChatGPT via paired helper · fixture-chat-model"),
+  ).toBeVisible();
+  const followUp = page.getByRole("form", { name: "Ask a follow-up" });
+  await expect(
+    followUp.getByRole("combobox", { name: "Answer with" }),
+  ).toHaveText(/Workspace default/);
+  await configure({ aiDefault: true });
+  await page.reload();
+  await followUp
+    .getByRole("textbox", { name: "Question" })
+    .fill("Which invoices are open?");
+  const next = page.waitForResponse(
+    (r) => r.request().method() === "POST" && r.url().endsWith("/questions"),
+  );
+  await followUp.getByRole("button", { name: "Ask", exact: true }).click();
+  const follow = await next;
+  expect(follow.status()).toBe(200);
+  expect(follow.request().postDataJSON().askRuntime).toBeUndefined();
+  expect((await (await page.request.get(agent)).json()).runtime.runtime).toBe(
+    "api",
+  );
 });

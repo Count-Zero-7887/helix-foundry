@@ -40,7 +40,14 @@ func (h *agentHostHandler) registerDraft(b *subscriptiondraft.Broker) {
 		})
 	}
 	h.mux.HandleFunc("POST /agent-host/draft/claim", authorized(func(w http.ResponseWriter, r *http.Request, ws []string, host string) {
-		job, ok := b.Claim(ws, host)
+		var offer struct {
+			AskModel string `json:"ask_model"`
+		}
+		if r.ContentLength != 0 && decode(r, &offer) != nil {
+			h.refuse(w, invalid("invalid helper claim"))
+			return
+		}
+		job, ok := b.ClaimWithAsk(ws, host, offer.AskModel)
 		if !ok {
 			w.WriteHeader(http.StatusNoContent)
 			return

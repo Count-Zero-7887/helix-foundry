@@ -18,6 +18,7 @@ import { agentQueries } from "../agent/queries";
 import { useReadAccess, useReadsPart } from "../explore/graph-reader";
 import { PartNote } from "../explore/part-note";
 import { AskPage, ChatBar, ThreadView } from "./ask";
+import { AskGraphLink } from "./ask-runtime";
 import { askSuggestions, threadsOf } from "./ask-model";
 import { founderView } from "./founder-model";
 import { FounderSuggestions } from "./founder-suggestions";
@@ -150,6 +151,7 @@ export function FounderPage() {
     <>
       <OntologyPicker ontologyId={o} to={paths.ask} />
       <LoadPicker selection={selection} />
+      <AskGraphLink selection={selection} />
     </>
   );
   const back = list?.length ? () => go({}) : undefined;

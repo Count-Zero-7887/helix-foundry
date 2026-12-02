@@ -50,6 +50,7 @@ type Knobs = {
     account?: Account | null;
     codexVersion?: string;
     codexDraft?: boolean;
+    askModel?: string;
   }[];
 };
 const knobs = config as typeof config & Knobs;
@@ -272,27 +273,38 @@ export function helperFailure(runtime: AgentRuntime): string | undefined {
   }
 }
 
-// A chat-only fixture never advertises draft support.
+function subscriptionHelpers(ws: string) {
+  if (!LOCAL_TOKEN || !state.codexConfirmed.has(ws)) return [];
+  return (knobs.agentHosts || []).filter((host, i) => {
+    if (
+      host.online === false ||
+      state.revoked.has(`01JHOST${String(i).padStart(19, "0")}`)
+    )
+      return false;
+    return accountsOf(host.runtimes, host.account, host.codexVersion).some(
+      (account) =>
+        account.runtime === "codex" &&
+        account.state === "signed_in" &&
+        !!account.subscription &&
+        !account.outdated,
+    );
+  });
+}
+
+// An earlier generation-only helper can draft and does not offer an Ask model.
 function codexDraftAvailable(ws: string) {
-  return (
-    !!LOCAL_TOKEN &&
-    state.codexConfirmed.has(ws) &&
-    !!knobs.agentHosts?.some((host, i) => {
-      if (
-        !host.codexDraft ||
-        host.online === false ||
-        state.revoked.has(`01JHOST${String(i).padStart(19, "0")}`)
-      )
-        return false;
-      return accountsOf(host.runtimes, host.account, host.codexVersion).some(
-        (account) =>
-          account.runtime === "codex" &&
-          account.state === "signed_in" &&
-          !!account.subscription &&
-          !account.outdated,
-      );
-    })
+  return subscriptionHelpers(ws).some((h) => h.codexDraft || h.askModel);
+}
+
+export function codexAskModel(ws: string): string | undefined {
+  const models = new Set(
+    subscriptionHelpers(ws).flatMap((h) =>
+      h.askModel && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(h.askModel)
+        ? [h.askModel]
+        : [],
+    ),
   );
+  return models.size === 1 ? [...models][0] : undefined;
 }
 
 export function codexDraftRefusal(ws: string, userId: string) {
@@ -308,6 +320,23 @@ export function codexDraftRefusal(ws: string, userId: string) {
   );
 }
 
+export { owner as localHelperOwner };
+
+export function codexAskRefusal(ws: string) {
+  if (!state.codexConfirmed.has(ws))
+    return refused(
+      ws,
+      "FOUNDRY_AGENT_CODEX_UNCONFIRMED",
+      "Confirm Codex in Settings › AI models to use your ChatGPT subscription.",
+    );
+  if (!codexAskModel(ws))
+    return refused(
+      ws,
+      "FOUNDRY_CODEX_ASK_UNAVAILABLE",
+      "Start a paired helper that supports Ask and is signed in to ChatGPT.",
+    );
+}
+
 /** Where the workspace's Assistant runs, as GET runtime answers it. */
 export function runtimeOf(ws: string): FoundryAgentRuntimeResponse {
   const listed = hosts();
@@ -321,6 +350,7 @@ export function runtimeOf(ws: string): FoundryAgentRuntimeResponse {
       online,
       codexConfirmedAt: state.codexConfirmed.get(ws) ?? null,
       codexDraftAvailable: codexDraftAvailable(ws),
+      codexAskAvailable: !!codexAskModel(ws),
       codexMinVersion: CODEX_MIN,
       grokModel: state.grokModel.get(ws) ?? "",
       grokMinVersion: GROK_MIN,

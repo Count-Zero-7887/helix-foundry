@@ -46,6 +46,11 @@ import { tenantGraph } from "./databases";
 import { currentLoadId, ontologyLoad, validAtRefusal } from "./loads";
 import { ontologyVersion } from "./ontology";
 import { aiModel, aiProvider, aiRefusal } from "./ai";
+import {
+  codexAskModel,
+  codexAskRefusal,
+  localHelperOwner,
+} from "./agent-hosts";
 import { isScope, ontologyOf, type StoredOntology } from "./ontologies";
 
 // An ontology's questions, as the backend's API and foundry-ask-worker
@@ -146,6 +151,7 @@ type Script = {
 /** A foundry_questions row, with its events. */
 type StoredQuestion = {
   id: string;
+  askRuntime?: "codex";
   workspaceId: string;
   ontologyId: string;
   threadId: string;
@@ -1563,6 +1569,7 @@ const toQuestion = (q: StoredQuestion, list = false): FoundryQuestion => ({
   versionId: q.versionId,
   threadId: q.threadId,
   question: q.question,
+  ...(q.askRuntime && { askRuntime: q.askRuntime }),
   focusJson: q.focusJson,
   ...(q.validAt ? { validAt: q.validAt } : {}),
   status: q.status,
@@ -1671,8 +1678,6 @@ function focusOf(raw: string): string | undefined {
 export function askQuestion(req: MockRequest): MockReply {
   const s = scope(req);
   if (!isScope(s)) return s;
-  const unset = aiRefusal(s.m.workspaceId);
-  if (unset) return unset;
   const body = (req.body || {}) as Partial<AskQuestionRequest>;
   const clientToken = body.clientToken || "",
     text = (body.question || "").trim();
@@ -1686,6 +1691,8 @@ export function askQuestion(req: MockRequest): MockReply {
       "INVALID_ARGUMENT",
       "question is required, at most 4000 characters",
     );
+  if (body.askRuntime && body.askRuntime !== "codex")
+    return fail("INVALID_ARGUMENT", "ask_runtime must be empty or codex");
   if (body.focusJson && new TextEncoder().encode(body.focusJson).length > 4096)
     return fail("INVALID_ARGUMENT", "focus_json is at most 4096 bytes");
   const focusJson = body.focusJson ? focusOf(body.focusJson) : "";
@@ -1697,12 +1704,23 @@ export function askQuestion(req: MockRequest): MockReply {
   const validAt = body.validAt || "";
   const dayRefusal = validAt ? validAtRefusal(validAt) : undefined;
   if (dayRefusal) return fail("INVALID_ARGUMENT", dayRefusal);
+  const paired = body.askRuntime === "codex";
+  if (paired) {
+    if (req.grantee)
+      return fail(
+        "PERMISSION_DENIED",
+        "Only the local workspace owner can ask using a paired ChatGPT helper.",
+      );
+    const owner = localHelperOwner(s.m.workspaceId, req.principal.user.id);
+    if (owner) return owner;
+  }
   advanceAll(s.m.workspaceId);
   const again = state.questions.find(
     (q) => q.ontologyId === s.o.id && q.clientToken === clientToken,
   );
   if (again)
     return again.question === text &&
+      (again.askRuntime || "") === (body.askRuntime || "") &&
       again.validAt === validAt &&
       visible(req, again)
       ? ok({ question: toQuestion(again) } satisfies QuestionResponse)
@@ -1710,6 +1728,10 @@ export function askQuestion(req: MockRequest): MockReply {
           "INVALID_ARGUMENT",
           "client_token was already used for another question",
         );
+  const unset = paired
+    ? codexAskRefusal(s.m.workspaceId)
+    : aiRefusal(s.m.workspaceId);
+  if (unset) return unset;
   // A grantee asks only the load its grants were checked against.
   const granted = req.grantee?.load?.loadId;
   if (granted && body.loadId && body.loadId !== granted)
@@ -1780,6 +1802,7 @@ export function askQuestion(req: MockRequest): MockReply {
     loadId: load.id,
     versionId: load.versionId,
     question: text,
+    ...(paired && { askRuntime: "codex" }),
     focusJson,
     validAt,
     clientToken,
@@ -1806,6 +1829,15 @@ export function askQuestion(req: MockRequest): MockReply {
     startedAt: null,
     finishedAt: null,
   };
+  if (paired) {
+    q.script.events[0] = {
+      event: "started",
+      model: codexAskModel(s.m.workspaceId)!,
+      provider: "openai_compatible",
+    };
+    q.script.usdMicros = 0;
+    if (q.script.result) q.script.result.usage.usd = 0;
+  }
   state.questions.unshift(q);
   return ok({ question: toQuestion(q) } satisfies QuestionResponse);
 }

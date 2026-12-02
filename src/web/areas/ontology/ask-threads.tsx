@@ -14,6 +14,7 @@ import { paths } from "../../paths";
 import { useWorkspace } from "../../ui";
 import { askOntologyId, askView, threadGroups, threadsOf } from "./ask-model";
 import { withLoad } from "./model";
+import { useGraphAskMode } from "./ask-runtime";
 import { readAccess } from "../workspace/access-model";
 import { ontologyQueries, questionQueries } from "./queries";
 
@@ -56,6 +57,7 @@ function Threads({
     enabled: !!ontology && !unread,
   });
   const threads = threadsOf(list.data?.questions || []);
+  const graph = useGraphAskMode();
   // What the page shows: on a narrow screen without a thread chosen, these
   // threads, and a new thread about an entity isn't New thread's page.
   const view = askView(
@@ -66,7 +68,7 @@ function Threads({
     thread = view.kind === "thread" ? view.id : "",
     fresh = view.kind === "new" && !params.get("focus");
   const link = (to: { thread?: string; new?: boolean }) =>
-    withLoad(paths.ask(o, to), params.get("load"));
+    withLoad(paths.ask(o, { ...to, graph }), params.get("load"));
   return (
     <div className="ak-panel">
       <div className="ak-panel-head">

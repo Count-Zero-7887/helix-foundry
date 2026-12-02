@@ -7032,6 +7032,10 @@
         "validAt": {
           "type": "string",
           "description": "The day to answer as of, YYYY-MM-DD, not after today (UTC); empty for\nnow. Entities are read as they were then, history and changes to it, and\ndocuments dated after it are left out; reads that can only show the load\nas it is now (queries, searches for entities) aren't offered. A\nfollow-up is asked as of its thread's day: another is INVALID_ARGUMENT.\nFAILED_PRECONDITION for anyone who reads the load through grants, even\nall of it."
+        },
+        "askRuntime": {
+          "type": "string",
+          "description": "Empty uses this workspace's AI provider. \"codex\" asks through the\nlocal owner's paired ChatGPT helper for this question only."
         }
       },
       "description": "AskFoundryQuestionRequest queues a question of a ready or partial load\n(FAILED_PRECONDITION otherwise, or when the workspace has spent this\nmonth's questions budget; RESOURCE_EXHAUSTED past its questions an hour).\nThe same client_token returns the question it queued."
@@ -9819,6 +9823,10 @@
         "codexDraftAvailable": {
           "type": "boolean",
           "description": "An online paired helper can currently draft ontologies on this owner's ChatGPT plan."
+        },
+        "codexAskAvailable": {
+          "type": "boolean",
+          "description": "An online paired helper can currently answer questions on this owner's ChatGPT plan."
         }
       },
       "description": "FoundryAgentRuntime is where a local install's Assistant runs a\nworkspace's new threads, and the helpers that can run them."
@@ -12260,6 +12268,10 @@
         "validAt": {
           "type": "string",
           "description": "The day it is answered as of, YYYY-MM-DD; empty for when it was asked."
+        },
+        "askRuntime": {
+          "type": "string",
+          "description": "The selected runtime: empty for the workspace provider, \"codex\" for\nthe local owner's paired ChatGPT helper."
         }
       },
       "description": "FoundryQuestion is one question asked of one load of an ontology. The\nfoundry-ask-worker answers it with the ontology agent's read-only Ask; its\nrun streams events (ListFoundryQuestionEvents), then it ends with a result."

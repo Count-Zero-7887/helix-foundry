@@ -12,7 +12,9 @@ import (
 // SubscriptionDrafts gives a local agent a per-attempt capability for the
 // owner's helper. Only the install constructs the loopback URL and model.
 type SubscriptionDrafts struct {
-	Open    func(ctx context.Context, workspaceID, generationID string) (string, func(), error)
+	Open func(ctx context.Context, workspaceID, generationID string) (string, func(), error)
+	// OpenAsk returns the helper's model ID and an attempt-scoped capability.
+	OpenAsk func(ctx context.Context, workspaceID, questionID string) (model, capability string, release func(), err error)
 	BaseURL string
 	Model   string
 }

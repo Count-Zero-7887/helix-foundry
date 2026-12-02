@@ -91,6 +91,8 @@ type runtimeDeps struct {
 	AgentHosts foundryagent.HostRegistry
 	// CodexDraftAvailable checks for a paired helper that supports ontology drafting.
 	CodexDraftAvailable func(workspaceID string) bool
+	// CodexAskAvailable checks for a paired helper able to run Ask.
+	CodexAskAvailable func(workspaceID string) bool
 	// AgentHostURL is the pair command's --foundry; empty for the helper's
 	// default.
 	AgentHostURL string
@@ -163,8 +165,8 @@ func New(d Deps) (*Service, error) {
 		Cfg: cfg, DB: d.DB, Plans: d.Plans, Catalog: catalog, ConnectorCatalog: connectorCatalog, ConnectorKeys: connectorKeys,
 		AI: aiDeployment, AIPlans: ai.NewPlans(d.Plans), Databases: d.Databases, Graph: d.Graph, People: d.People, Accounts: d.Accounts,
 		LocalAI: d.LocalAI, AgentSessions: d.AgentSessions, AgentHosts: d.AgentHosts, AgentHostURL: d.AgentHostURL,
-		CodexDraftAvailable: d.CodexDraftAvailable,
-		Slack:               slackClient, SlackURL: slackURL, Emails: d.Emails, BotCredentials: d.BotCredentials, Relay: d.Relay,
+		CodexDraftAvailable: d.CodexDraftAvailable, CodexAskAvailable: d.CodexAskAvailable,
+		Slack: slackClient, SlackURL: slackURL, Emails: d.Emails, BotCredentials: d.BotCredentials, Relay: d.Relay,
 	}}
 	if d.Documents != nil {
 		s.deps.Documents = d.Documents

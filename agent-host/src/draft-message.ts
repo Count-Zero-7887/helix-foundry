@@ -3,6 +3,7 @@
 // in subsequent requests, including the original tool call IDs.
 import { randomUUID } from "node:crypto";
 import { Ajv } from "ajv";
+import { draftModelAlias, isPinnedAskModel } from "./foundry.ts";
 
 type Schema = Record<string, unknown>;
 type Tool = {
@@ -49,9 +50,15 @@ const invalid = () => new Error("Invalid draft request or answer");
 const record = (v: unknown): v is Schema =>
   v !== null && typeof v === "object" && !Array.isArray(v);
 
-export function draftMessage(request: DraftRequest) {
+export function draftMessage(
+  request: DraftRequest,
+  pinnedModel?: string,
+  ask = false,
+) {
   if (
-    request?.model !== "chatgpt-subscription" ||
+    (ask
+      ? !isPinnedAskModel(pinnedModel) || request?.model !== pinnedModel
+      : request?.model !== draftModelAlias) ||
     !Array.isArray(request.messages) ||
     !request.messages.length
   )

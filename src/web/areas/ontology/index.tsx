@@ -12,6 +12,7 @@ import { FOUNDER } from "../../../shared/deployment";
 import { paths } from "../../paths";
 import { NotFound } from "../../shell/ErrorBoundary";
 import { AskPage } from "./ask";
+import { useGraphAskMode } from "./ask-runtime";
 import { GeneratePage } from "./generate";
 import { GenerationPage } from "./generations";
 import { OntologyHome } from "./home";
@@ -188,16 +189,17 @@ export function ExploreRoutes() {
 
 // /ask/*: Ask's route table, a section of its own: questions about an
 // ontology's load, inside its scope. /ask opens an ontology's, keeping the
-// link's query (a Founder thread's `?chat=`). Where the build has Founder,
-// it is Founder's page (a grantee's read-only); else the Analyst's.
+// link's query (a Founder thread's `?chat=`). Local `?graph=1` opens the
+// Analyst directly, including on builds where Founder is the default.
 export function AskRoutes() {
+  const graph = useGraphAskMode();
   return (
     <Routes>
       <Route
         index
         element={
           <OpenOntology
-            title={FOUNDER ? "Founder" : "Analyst"}
+            title={FOUNDER && !graph ? "Founder" : "Analyst"}
             to={paths.ask}
             reads
             keepQuery
@@ -205,7 +207,10 @@ export function AskRoutes() {
         }
       />
       <Route path=":ontologyId" element={<OntologyScope explores />}>
-        <Route index element={FOUNDER ? <FounderPage /> : <AskPage />} />
+        <Route
+          index
+          element={FOUNDER && !graph ? <FounderPage /> : <AskPage />}
+        />
         <Route path="*" element={<NotFound />} />
       </Route>
       <Route path="*" element={<NotFound />} />

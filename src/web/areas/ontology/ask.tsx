@@ -39,6 +39,7 @@ import {
   ButtonLink,
   Dialog,
   EmptyState,
+  Select,
   Skeleton,
   SkeletonText,
   Tag,
@@ -124,6 +125,7 @@ import {
 } from "./queries";
 import { PromptInput } from "../agent/dock";
 import { AskThreads } from "./ask-threads";
+import { useGraphAskMode, usePairedAskAvailable } from "./ask-runtime";
 import { AskVisual } from "./ask-visual";
 import { drawable, placeVisuals, visualPlan } from "./ask-visuals";
 import { PinVisual } from "../dashboards/pin-visual";
@@ -190,6 +192,7 @@ export function AskPage() {
     { id: o, ontology } = useOntology(),
     access = useReadAccess();
   const [params, setParams] = useSearchParams();
+  const graph = useGraphAskMode();
   const focus = focusOf(params.get("focus"));
   // The day a new thread is answered as of; empty for now. Its follow-ups
   // keep it (ThreadView).
@@ -234,7 +237,7 @@ export function AskPage() {
   // picker hides itself.
   const picker = (
     <>
-      <OntologyPicker ontologyId={o} to={paths.ask} />
+      <OntologyPicker ontologyId={o} to={(id) => paths.ask(id, { graph })} />
       <LoadPicker selection={selection} />
     </>
   );
@@ -924,6 +927,14 @@ export function QuestionCard({
       <div className={avatar ? "ak-reply" : undefined}>
         {avatar && <Avatar />}
         <div className="ak-reply-body">
+          {q.askRuntime === "codex" && (
+            <small className="ak-answer-meta">
+              ChatGPT via paired helper
+              {stream.model &&
+                stream.model !== "chatgpt-subscription" &&
+                ` · ${stream.model}`}
+            </small>
+          )}
           <section className={cx("ak-trace", `is-${trace.phase}`)}>
             <div className="ak-trace-head">
               <button
@@ -1527,28 +1538,49 @@ function Composer({
     [token, setToken] = useState(() => crypto.randomUUID()),
     [pending, setPending] = useState(false),
     [error, setError] = useState<unknown>(null);
-  // Locally, questions wait for an AI provider: the WFE refuses them until
-  // an owner chooses one.
+  // Each local route has its own readiness check.
   const aiReady = useAiConfigured();
+  const helperAvailable = usePairedAskAvailable();
+  const [helperScope, setHelperScope] = useState<string | null>(null);
+  const scope = JSON.stringify([ws, o, load?.id, thread]);
+  const paired = helperScope === scope;
+  useEffect(() => setHelperScope(null), [scope]);
+  const canAsk = paired ? helperAvailable : aiReady !== false;
+  const chooseRuntime = (runtime: "workspace" | "codex") => {
+    setHelperScope(runtime === "codex" ? scope : null);
+    setError(null);
+    setToken(crypto.randomUUID());
+  };
   const input = useRef<HTMLTextAreaElement>(null),
     hint = useId();
   const ready = !!load && askable(load.status);
   const length = [...text.trim()].length,
     tooLong = length > MAX_QUESTION;
   const submit = async (question = text.trim()) => {
-    if (!load) return;
+    if (
+      !load ||
+      !ready ||
+      !canAsk ||
+      pending ||
+      busy ||
+      !question.trim() ||
+      [...question].length > MAX_QUESTION
+    )
+      return;
     setPending(true);
     setError(null);
     try {
       const r = await askQuestion(ws, o, {
         loadId: load.id,
         question,
+        ...(paired ? { askRuntime: "codex" } : {}),
         ...(thread ? { threadId: thread } : {}),
         ...(about ? { focusJson: JSON.stringify(about) } : {}),
         ...(validAt ? { validAt } : {}),
         clientToken: token,
       });
       setText("");
+      setHelperScope(null);
       setToken(crypto.randomUUID());
       void recordQuestionAsked();
       await qc.invalidateQueries({
@@ -1639,12 +1671,7 @@ function Composer({
           aria-label="Ask"
           title="Ask"
           disabled={
-            pending ||
-            !ready ||
-            busy ||
-            !text.trim() ||
-            tooLong ||
-            aiReady === false
+            pending || !ready || busy || !text.trim() || tooLong || !canAsk
           }
         >
           {pending ? (
@@ -1654,10 +1681,47 @@ function Composer({
           )}
         </button>
       </div>
+      {helperAvailable && (
+        <label className="hf-filter-select ak-model">
+          <span>Answer with</span>
+          <Select<"workspace" | "codex">
+            label="Answer with"
+            value={paired ? "codex" : "workspace"}
+            disabled={pending || busy}
+            onChange={chooseRuntime}
+            options={[
+              { value: "workspace", label: "Workspace default" },
+              { value: "codex", label: "ChatGPT via paired helper" },
+            ]}
+          />
+        </label>
+      )}
+      {paired && (
+        <p className="ag-status" role="status">
+          {helperAvailable ? (
+            "ChatGPT will receive this question, its thread context and the graph evidence used to answer it."
+          ) : (
+            <>
+              The paired helper is unavailable.{" "}
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => chooseRuntime("workspace")}
+              >
+                Use workspace default
+              </Button>
+            </>
+          )}
+        </p>
+      )}
       <p id={hint} className={cx("ag-status", tooLong && "is-error")}>
         {caption}
       </p>
-      <AiRefusal action="Asking questions" error={error} ready={aiReady}>
+      <AiRefusal
+        action="Asking questions"
+        error={error}
+        ready={paired || aiReady}
+      >
         {!!error && (
           <p className="ag-status is-error" role="alert">
             <SettingsLinked text={sentence((error as Error).message)} />
@@ -1675,7 +1739,7 @@ function Composer({
               key={q}
               type="button"
               className="ak-suggestion"
-              disabled={pending || !ready || busy || aiReady === false}
+              disabled={pending || !ready || busy || !canAsk}
               onClick={() => void submit(q)}
             >
               <CornerDownRight size={14} aria-hidden />

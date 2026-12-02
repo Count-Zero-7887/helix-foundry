@@ -2580,6 +2580,7 @@ export type QuestionStatus =
 /** v1FoundryQuestion */
 export type FoundryQuestion = {
   id: string;
+  askRuntime?: "" | "codex";
   loadId?: string;
   // The load's version, whose definition the agent was given.
   versionId?: string;
@@ -2642,6 +2643,9 @@ export type QuestionBudget = {
  * the question it queued.
  */
 export type AskQuestionRequest = {
+  // Empty uses the workspace model. A local owner can choose their paired
+  // ChatGPT helper for this question.
+  askRuntime?: "" | "codex";
   // Empty asks the current load.
   loadId?: string;
   // The first question of the thread to continue; empty starts one.
@@ -3425,6 +3429,7 @@ export type FoundryAgentHost = {
 /** v1FoundryAgentRuntime */
 export type FoundryAgentRuntime = {
   codexDraftAvailable?: boolean;
+  codexAskAvailable?: boolean;
   // Where the workspace's new threads run.
   runtime?: AgentRuntime;
   // Not revoked, newest first.

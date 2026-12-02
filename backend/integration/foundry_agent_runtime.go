@@ -67,6 +67,7 @@ type GetAssistantRuntimeOutput struct {
 	// their ChatGPT plan): codex can't be set before.
 	CodexConfirmed      bool `json:"codex_confirmed"`
 	CodexDraftAvailable bool `json:"codex_draft_available"`
+	CodexAskAvailable   bool `json:"codex_ask_available"`
 	// CodexMinVersion is the oldest Codex a helper runs it on.
 	CodexMinVersion string `json:"codex_min_version,omitempty"`
 	// SettingsURL opens Settings › AI models, where the owner chooses it too.
@@ -90,7 +91,8 @@ func (s *Service) GetAssistantRuntime(
 	}
 	r := response.GetRuntime()
 	out := GetAssistantRuntimeOutput{ContentTrust: contentTrustUntrusted, Runtime: r.GetRuntime(), Online: r.GetOnline(), Hosts: []AssistantHostOutput{},
-		CodexDraftAvailable: r.GetCodexDraftAvailable(), CodexConfirmed: r.GetCodexConfirmedAt() != nil, CodexMinVersion: r.GetCodexMinVersion()}
+		CodexDraftAvailable: r.GetCodexDraftAvailable(), CodexAskAvailable: r.GetCodexAskAvailable(),
+		CodexConfirmed: r.GetCodexConfirmedAt() != nil, CodexMinVersion: r.GetCodexMinVersion()}
 	if out.Online == nil {
 		out.Online = []string{}
 	}

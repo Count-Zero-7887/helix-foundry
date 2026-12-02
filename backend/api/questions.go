@@ -16,6 +16,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/helixdb/helix-foundry/backend/access"
+	foundryagent "github.com/helixdb/helix-foundry/backend/agent"
 	"github.com/helixdb/helix-foundry/backend/ontologyagent"
 	foundryv1 "github.com/helixdb/helix-foundry/backend/pb/gen/go/helix/foundry/v1"
 	"github.com/helixdb/helix-foundry/backend/pkg/id"
@@ -44,7 +45,9 @@ const (
 //     hour, and what the month's questions settled plus this one's cap; and,
 //     for a grantee, the same limits of its own.
 //
-// A local install with no AI provider refuses it (FOUNDRY_AI_NOT_CONFIGURED).
+// By default a local install with no AI provider refuses it
+// (FOUNDRY_AI_NOT_CONFIGURED). A local owner can instead choose a paired
+// ChatGPT helper for an individual question.
 // With workflow_run_id (the MCP's use_case_run_id), the question is recorded
 // under that open run of the ontology's use case (a workflow in the RPCs'
 // names; trackedRun, checked before it is asked), once however often its
@@ -65,11 +68,14 @@ func (s *Service) AskFoundryQuestion(ctx context.Context, req *foundryv1.AskFoun
 
 func (s *Service) askFoundryQuestion(ctx context.Context, req *foundryv1.AskFoundryQuestionRequest) (*foundryv1.FoundryQuestionResponse, error) {
 	question := strings.TrimSpace(req.GetQuestion())
+	runtime := req.GetAskRuntime()
 	switch {
 	case req.GetClientToken() == "" || len(req.GetClientToken()) > maxClientTokenLength:
 		return nil, status.Errorf(codes.InvalidArgument, "client_token is required, at most %d characters", maxClientTokenLength)
 	case question == "" || !utf8.ValidString(question) || utf8.RuneCountInString(question) > maxQuestionChars:
 		return nil, status.Errorf(codes.InvalidArgument, "question is required, at most %d characters", maxQuestionChars)
+	case runtime != "" && runtime != "codex":
+		return nil, status.Error(codes.InvalidArgument, "ask_runtime must be empty or codex")
 	}
 	var focus json.RawMessage
 	if raw := req.GetFocusJson(); raw != "" {
@@ -94,19 +100,41 @@ func (s *Service) askFoundryQuestion(ctx context.Context, req *foundryv1.AskFoun
 	if err != nil {
 		return nil, err
 	}
-	if err := s.requireAI(ctx, o.WorkspaceID); err != nil {
-		return nil, err
+	asker := questionsOf(ctx)
+	var hosts foundryagent.HostRegistry
+	if runtime == "codex" {
+		if asker != nil {
+			return nil, status.Error(codes.PermissionDenied, "only the local workspace owner can ask using a paired ChatGPT helper")
+		}
+		hosts, err = s.agentHosts(ctx, o.WorkspaceID)
+		if err != nil {
+			return nil, err
+		}
 	}
 	token := req.GetClientToken()
-	asker := questionsOf(ctx)
+	sameRequest := func(q *foundrymodel.FoundryQuestion) bool {
+		return q.Question == question && q.AskRuntime == runtime && samePrincipal(asker, q.Grantee) && sameDay(q.ValidAt, validAt)
+	}
 	existing, err := s.deps.DB.GetFoundryQuestionByClientToken(ctx, o.ID, token)
 	switch {
-	case err == nil && (existing.Question != question || !samePrincipal(asker, existing.Grantee) || !sameDay(existing.ValidAt, validAt)):
+	case err == nil && !sameRequest(existing):
 		return nil, status.Error(codes.InvalidArgument, "client_token was already used for another question")
 	case err == nil:
 		return s.foundryQuestionResponse(ctx, o.ID, existing.ID)
 	case !errors.Is(err, foundrystore.ErrNotFound):
 		return nil, status.Errorf(codes.Internal, "look up question: %v", err)
+	}
+	// Replaying an authorized question above spends nothing and doesn't
+	// require a live helper. Only a new question can start another call.
+	if hosts != nil {
+		if err := requireCodexConsent(ctx, o.WorkspaceID, hosts); err != nil {
+			return nil, err
+		}
+		if s.deps.CodexAskAvailable == nil || !s.deps.CodexAskAvailable(o.WorkspaceID) {
+			return nil, foundryPrecondition(o.WorkspaceID, "FOUNDRY_CODEX_ASK_UNAVAILABLE", "start a paired helper that supports Ask and is signed in to ChatGPT")
+		}
+	} else if err := s.requireAI(ctx, o.WorkspaceID); err != nil {
+		return nil, err
 	}
 	loadID := req.GetLoadId()
 	if granted, ok := granteeLoad(ctx); ok {
@@ -133,7 +161,7 @@ func (s *Service) askFoundryQuestion(ctx context.Context, req *foundryv1.AskFoun
 	}
 	q := &foundrymodel.FoundryQuestion{
 		ID: id.New(), WorkspaceID: o.WorkspaceID, OntologyID: o.ID, LoadID: load.ID, VersionID: load.VersionID, Question: question,
-		Focus: focus, ValidAt: validAt, ClientToken: &token, MaxUSDMicros: s.deps.Cfg.Foundry.Ask.MaxMicros(),
+		Focus: focus, ValidAt: validAt, AskRuntime: runtime, ClientToken: &token, MaxUSDMicros: s.deps.Cfg.Foundry.Ask.MaxMicros(),
 	}
 	q.ThreadID = q.ID
 	if thread := req.GetThreadId(); thread != "" {
@@ -185,7 +213,7 @@ func (s *Service) askFoundryQuestion(ctx context.Context, req *foundryv1.AskFoun
 	case errors.Is(err, foundrystore.ErrConflict):
 		// The same click again won the race.
 		raced, lookupErr := s.deps.DB.GetFoundryQuestionByClientToken(ctx, o.ID, token)
-		if lookupErr != nil || raced.Question != question || !samePrincipal(asker, raced.Grantee) || !sameDay(raced.ValidAt, validAt) {
+		if lookupErr != nil || !sameRequest(raced) {
 			return nil, status.Error(codes.InvalidArgument, "client_token was already used for another question")
 		}
 		return &foundryv1.FoundryQuestionResponse{Question: foundryQuestionToProto(raced)}, nil
@@ -430,7 +458,7 @@ func (s *Service) foundryQuestionResponse(ctx context.Context, ontologyID, id st
 
 func foundryQuestionToProto(q *foundrymodel.FoundryQuestion) *foundryv1.FoundryQuestion {
 	out := &foundryv1.FoundryQuestion{
-		Id: q.ID, LoadId: q.LoadID, VersionId: q.VersionID, ThreadId: q.ThreadID, Question: q.Question, FocusJson: string(q.Focus),
+		Id: q.ID, LoadId: q.LoadID, VersionId: q.VersionID, ThreadId: q.ThreadID, Question: q.Question, FocusJson: string(q.Focus), AskRuntime: q.AskRuntime,
 		Status: string(q.Status), ResultJson: string(q.Result), UsdMicros: q.Spend.USDMicros, LastSeq: int32(q.LastSeq),
 		Attempts: int32(q.Attempts), ReservedMicros: q.ReservedMicros, CreatedAt: timestamppb.New(q.CreatedAt),
 	}

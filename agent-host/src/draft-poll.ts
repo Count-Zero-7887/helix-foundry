@@ -6,6 +6,7 @@ type Transport = Pick<Foundry, "claimDraft" | "activeDraft" | "finishDraft">;
 type Inference = (
   request: DraftRequest,
   signal: AbortSignal,
+  ask: boolean,
 ) => Promise<DraftResult>;
 const bounded = (signal: AbortSignal) =>
   AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
@@ -42,9 +43,11 @@ export async function serveDrafts(
         const watching = watch().catch(() => cancel.abort());
         try {
           await foundry.activeDraft(job.job_id, bounded(signal));
-          const result = await infer(job.request, signal).catch(
-            (): DraftResult => ({ error: "failed" }),
-          );
+          const result = await infer(
+            job.request,
+            signal,
+            job.ask === true,
+          ).catch((): DraftResult => ({ error: "failed" }));
           if (!signal.aborted)
             await foundry.finishDraft(job.job_id, result, bounded(signal));
         } finally {
