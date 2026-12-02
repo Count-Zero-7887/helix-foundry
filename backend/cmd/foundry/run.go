@@ -170,7 +170,7 @@ func run(parent context.Context, cfg *Config) error {
 	if err != nil {
 		return fmt.Errorf("local REST listen address: %w", err)
 	}
-	subscription := &ontologyagent.SubscriptionDrafts{Open: drafts.Open, Model: subscriptiondraft.Model, BaseURL: "http://" + net.JoinHostPort("127.0.0.1", restPort) + subscriptiondraft.Path}
+	subscription := &ontologyagent.SubscriptionDrafts{Open: drafts.Open, OpenAsk: drafts.OpenAsk, Model: subscriptiondraft.Model, BaseURL: "http://" + net.JoinHostPort("127.0.0.1", restPort) + subscriptiondraft.Path}
 	f, err := newFront(ctx, cfg, logger, probes, directorySvc, dir, st, awsCfg, detector, link, drafts)
 	if err != nil {
 		return err
@@ -338,7 +338,7 @@ func newFront(ctx context.Context, cfg *Config, logger *slog.Logger, probes *pro
 		Documents: document.New(s3.NewFromConfig(awsCfg), fcfg.Foundry.Sync.DataBucket),
 		Databases: dbs,
 		Graph:     local.GraphReader{Directory: directorySvc}, People: local.People{Directory: dir},
-		LocalAI: detector, AgentSessions: sessions, AgentHosts: dir, CodexDraftAvailable: drafts.Available,
+		LocalAI: detector, AgentSessions: sessions, AgentHosts: dir, CodexDraftAvailable: drafts.Available, CodexAskAvailable: drafts.AskAvailable,
 		AgentHostURL: fmt.Sprintf("http://127.0.0.1:%d", cfg.Local.MCPPort), Relay: linker,
 	})
 	if err != nil {

@@ -19,6 +19,7 @@ import { threadKey } from "../agent/model";
 import { agentQueries } from "../agent/queries";
 import { readAccess } from "../workspace/access-model";
 import { AskThreads } from "./ask-threads";
+import { useGraphAskMode } from "./ask-runtime";
 import { askOntologyId, threadGroups, threadsOf } from "./ask-model";
 import { founderThreads, founderView } from "./founder-model";
 import { withLoad } from "./model";
@@ -36,7 +37,8 @@ import { ontologyQueries, questionQueries } from "./queries";
 
 /** The ask section's sidebar content: Founder's threads, or the Analyst's. */
 export function AskSidebar({ onNavigate }: { onNavigate?: () => void }) {
-  return FOUNDER ? (
+  const graph = useGraphAskMode();
+  return FOUNDER && !graph ? (
     <FounderThreads onNavigate={onNavigate} />
   ) : (
     <AskThreads onNavigate={onNavigate} />

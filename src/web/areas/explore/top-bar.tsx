@@ -8,6 +8,7 @@ import {
   type LoadSelection,
 } from "../ontology/load-selection";
 import { useOntology } from "../ontology/scope";
+import { AskGraphLink } from "../ontology/ask-runtime";
 
 /**
  * The Explorer's slim bar, shared by its two views of the ontology's
@@ -56,6 +57,9 @@ export function ExplorerTop({
         {selection && <LoadPicker selection={selection} />}
         {selection && view === "graph" && (
           <ComparePicker selection={selection} />
+        )}
+        {selection && !selection.shared && (
+          <AskGraphLink selection={selection} />
         )}
       </div>
       {children && <div className="ex-top-tools">{children}</div>}

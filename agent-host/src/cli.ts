@@ -138,7 +138,11 @@ async function main(argv: string[]): Promise<number> {
       for (const signal of ["SIGINT", "SIGTERM"] as const)
         process.once(signal, () => stop.abort());
       const env = process.env;
-      const foundry = new Foundry(paired.foundry, paired.token);
+      const foundry = new Foundry(
+        paired.foundry,
+        paired.token,
+        env.FOUNDRY_DRAFT_MODEL,
+      );
       const codex = clis.codex;
       await serve({
         foundry,
@@ -146,7 +150,7 @@ async function main(argv: string[]): Promise<number> {
           ? (signal) =>
               serveDrafts(
                 foundry,
-                (req, stop) => runDraft(codex, env, req, stop),
+                (req, stop, ask) => runDraft(codex, env, req, stop, ask),
                 signal,
               )
           : undefined,

@@ -1912,6 +1912,9 @@ message AskFoundryQuestionRequest {
   // FAILED_PRECONDITION for anyone who reads the load through grants, even
   // all of it.
   string valid_at = 9;
+  // Empty uses this workspace's AI provider. "codex" asks through the
+  // local owner's paired ChatGPT helper for this question only.
+  string ask_runtime = 10;
 }
 message FoundryQuestionResponse {
   FoundryQuestion question = 1;

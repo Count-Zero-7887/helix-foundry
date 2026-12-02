@@ -57,6 +57,8 @@ type Deps struct {
 	AgentHosts foundryagent.HostRegistry
 	// CodexDraftAvailable checks for a paired helper that supports ontology drafting.
 	CodexDraftAvailable func(workspaceID string) bool
+	// CodexAskAvailable checks for a paired helper able to run Ask.
+	CodexAskAvailable func(workspaceID string) bool
 	// AgentHostURL is where a helper on the owner's machine reaches the
 	// install's integration listener, when not at the helper's default
 	// (agent.DefaultHelperFoundry): the pair command names it.

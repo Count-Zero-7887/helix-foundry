@@ -7,7 +7,7 @@ import {
   openDraftThread,
 } from "../src/draft-codex.ts";
 import { serveDrafts } from "../src/draft-poll.ts";
-import { FoundryError, type DraftJob } from "../src/foundry.ts";
+import { Foundry, FoundryError, type DraftJob } from "../src/foundry.ts";
 
 const base: DraftRequest = {
   model: "chatgpt-subscription",
@@ -34,6 +34,57 @@ const job: DraftJob = {
   workspace_id: "workspace",
   request: base,
 };
+
+test("only a pinned helper advertises Ask on its authenticated claim", async (t) => {
+  const bodies: unknown[] = [];
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return new Response(null, { status: 204 });
+    },
+  );
+  for (const pin of [
+    undefined,
+    "",
+    base.model,
+    "invalid pin",
+    "gpt-6.2-astra",
+  ]) {
+    const helper = new Foundry("http://127.0.0.1", "test-token", pin);
+    await helper.claimDraft(new AbortController().signal);
+  }
+  assert.deepEqual(bodies, [{}, {}, {}, {}, { ask_model: "gpt-6.2-astra" }]);
+});
+
+test("Ask requires an explicit matching pin while generation keeps its alias", () => {
+  const named = { ...base, model: "gpt-6.2-astra" };
+  for (const pin of [
+    undefined,
+    "",
+    base.model,
+    "invalid pin",
+    "different-model",
+  ]) {
+    assert.throws(() => draftMessage(named, pin, true));
+    assert.throws(() => draftMessage(base, pin, true));
+  }
+  assert.throws(() => draftMessage(base, named.model, true));
+  assert.throws(() => draftMessage(named));
+  assert.deepEqual(
+    JSON.parse(draftMessage(named, named.model, true).prompt).messages,
+    base.messages,
+  );
+  assert.deepEqual(
+    JSON.parse(draftMessage(base).prompt).messages,
+    base.messages,
+  );
+  assert.deepEqual(
+    JSON.parse(draftMessage(base, named.model).prompt).messages,
+    base.messages,
+  );
+});
 
 test("proposals have unique IDs and exact validated arguments for Foundry", () => {
   const { decode, prompt } = draftMessage({
@@ -126,35 +177,47 @@ test("the full transcript carries real tool results into the next step", () => {
   );
 });
 
-test("polling finishes a claimed active job once", async () => {
-  const stop = new AbortController();
-  let claims = 0;
-  let confirms = 0;
-  await serveDrafts(
-    {
-      async claimDraft() {
-        claims++;
-        return job;
+test("polling distinguishes legacy Generate from Ask and finishes each once", async () => {
+  const astraJob = {
+    ...job,
+    ask: true,
+    request: { ...base, model: "gpt-6.2-astra" },
+  };
+  for (const queued of [job, astraJob]) {
+    const stop = new AbortController();
+    let claims = 0;
+    const active: string[] = [];
+    const inferred: unknown[] = [];
+    const finished: unknown[] = [];
+    const result = { message: { content: "ok" } };
+    await serveDrafts(
+      {
+        async claimDraft() {
+          claims++;
+          return queued;
+        },
+        async activeDraft(id) {
+          active.push(id);
+        },
+        async finishDraft(id, output) {
+          finished.push({ id, output });
+          stop.abort();
+        },
       },
-      async activeDraft(id) {
-        assert.equal(id, "id");
-        confirms++;
+      async (request, _signal, ask) => {
+        inferred.push({ request, ask });
+        return result;
       },
-      async finishDraft(id, result) {
-        assert.equal(id, "id");
-        assert.deepEqual(result, { message: { content: "ok" } });
-        stop.abort();
-      },
-    },
-    async (req) => {
-      assert.deepEqual(req, base);
-      return { message: { content: "ok" } };
-    },
-    stop.signal,
-    1,
-  );
-  assert.equal(claims, 1);
-  assert.equal(confirms, 1);
+      stop.signal,
+      1,
+    );
+    assert.equal(claims, 1);
+    assert.deepEqual(active, [queued.job_id]);
+    assert.deepEqual(inferred, [
+      { request: queued.request, ask: queued === astraJob },
+    ]);
+    assert.deepEqual(finished, [{ id: queued.job_id, output: result }]);
+  }
 });
 
 test("revoking an in-flight job aborts the actual runner and discards its response", async () => {

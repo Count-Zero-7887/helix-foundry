@@ -147,6 +147,92 @@ func ask(s *Service, token, question string, mutate ...func(*foundryv1.AskFoundr
 	return s.AskFoundryQuestion(ports.WithActor(context.Background(), person), req)
 }
 
+func TestPairedAsk(t *testing.T) {
+	s, store := questionService(t)
+	s.deps.Cfg.Foundry.Agent.Enabled = true
+	s.deps.AI, s.deps.DB = deployment(t, aiConfig(modeLocal, true)), noAIChosen{store}
+	s.deps.People = wsOwner{}
+	req := &foundryv1.AskFoundryQuestionRequest{
+		WorkspaceId: "ws-1", OntologyId: "ont-1", ClientToken: "paired-1", Question: "Which entries explain this?", AskRuntime: "codex",
+	}
+	check := func(ctx context.Context, want codes.Code, why string) {
+		t.Helper()
+		_, err := s.AskFoundryQuestion(ctx, req)
+		if status.Code(err) != want || (why != "" && reason(err) != why) {
+			t.Fatalf("Ask runtime %q: %v, want %s %s", req.AskRuntime, err, want, why)
+		}
+	}
+	req.AskRuntime = "unknown"
+	check(personCtx, codes.InvalidArgument, "")
+	req.AskRuntime = "codex"
+	check(personCtx, codes.FailedPrecondition, "FOUNDRY_AGENT_HOSTS_LOCAL_ONLY")
+	hosts := newAgentHosts()
+	s.deps.AgentHosts = hosts
+	check(personCtx, codes.FailedPrecondition, "FOUNDRY_AGENT_CODEX_UNCONFIRMED")
+	_, err := hosts.SetAgentRuntime(personCtx, "ws-1", foundrymodel.FoundryAgentRuntimeAPI, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.deps.CodexDraftAvailable = func(string) bool { return true }
+	check(personCtx, codes.FailedPrecondition, "FOUNDRY_CODEX_ASK_UNAVAILABLE")
+	online := true
+	s.deps.CodexAskAvailable = func(ws string) bool { return online && ws == "ws-1" }
+	check(ports.WithActor(context.Background(), ports.Actor{Source: ports.SourceUser, UserID: "another-user"}), codes.PermissionDenied, "")
+	check(ports.WithActor(context.Background(), ports.Actor{Source: ports.SourceMCP, ServiceCredentialID: "a-key"}), codes.PermissionDenied, "")
+	restricted := access.WithCaller(personCtx, access.Grantee{WorkspaceID: "ws-1", Principal: access.Principal{Kind: access.PrincipalUser, ID: person.UserID}})
+	check(restricted, codes.PermissionDenied, "")
+	if len(store.questions) != 0 {
+		t.Fatal("a refused request queued a question")
+	}
+	created, err := s.AskFoundryQuestion(personCtx, req)
+	if err != nil || created.GetQuestion().GetAskRuntime() != "codex" || len(store.questions) != 1 || store.questions[0].AskRuntime != "codex" {
+		t.Fatalf("owner request, no workspace provider: %v, %v", created, err)
+	}
+	runtime, err := s.GetFoundryAgentRuntime(personCtx, &foundryv1.GetFoundryAgentRuntimeRequest{WorkspaceId: "ws-1"})
+	if err != nil || !runtime.GetRuntime().GetCodexAskAvailable() {
+		t.Fatalf("advertised runtime: %v, %v", runtime, err)
+	}
+	online = false
+	saved, err := s.AskFoundryQuestion(personCtx, req)
+	if err != nil || saved.GetQuestion().GetId() != created.GetQuestion().GetId() || len(store.questions) != 1 {
+		t.Fatalf("replayed while offline: %v, %v", saved, err)
+	}
+	check(restricted, codes.PermissionDenied, "")
+	req.AskRuntime = ""
+	check(personCtx, codes.InvalidArgument, "")
+	req.ClientToken = "new-token"
+	check(personCtx, codes.FailedPrecondition, "FOUNDRY_AI_NOT_CONFIGURED")
+	req.AskRuntime = "codex"
+	check(personCtx, codes.FailedPrecondition, "FOUNDRY_CODEX_ASK_UNAVAILABLE")
+}
+
+// The other caller becomes visible between lookup and insertion.
+type racedQuestionStore struct {
+	foundrystore.Store
+	looked bool
+}
+
+func (s *racedQuestionStore) GetFoundryQuestionByClientToken(ctx context.Context, ontologyID, token string) (*foundrymodel.FoundryQuestion, error) {
+	if !s.looked {
+		s.looked = true
+		return nil, foundrystore.ErrNotFound
+	}
+	return s.Store.GetFoundryQuestionByClientToken(ctx, ontologyID, token)
+}
+
+func TestAskRuntimeIdempotencyRace(t *testing.T) {
+	s, store := questionService(t)
+	token := "race"
+	store.questions = append(store.questions, &foundrymodel.FoundryQuestion{
+		ID: "winner", OntologyID: "ont-1", ClientToken: &token, AskRuntime: "codex", Question: "Which entries explain this?",
+	})
+	s.deps.DB = &racedQuestionStore{Store: s.deps.DB}
+	got, err := ask(s, token, "Which entries explain this?")
+	if got != nil || status.Code(err) != codes.InvalidArgument || len(store.questions) != 1 {
+		t.Fatalf("raced different runtimes: %v, %v", got, err)
+	}
+}
+
 func TestAskFoundryQuestion(t *testing.T) {
 	// A question asks the current load by default, capped at foundry.ask.max_usd,
 	// under the workspace's limits from foundry.ask; the same click is the same question.

@@ -144,6 +144,7 @@ export const ontologyPaths = {
   ask: (
     ontologyId: string,
     view?: {
+      graph?: boolean;
       thread?: string;
       chat?: string;
       focus?: string;
@@ -152,6 +153,7 @@ export const ontologyPaths = {
     },
   ) => {
     const q = new URLSearchParams();
+    if (view?.graph) q.set("graph", "1");
     if (view?.thread) q.set("thread", view.thread);
     if (view?.chat) q.set("chat", view.chat);
     if (view?.focus) q.set("focus", view.focus);

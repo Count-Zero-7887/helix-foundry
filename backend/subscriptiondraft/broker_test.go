@@ -66,7 +66,7 @@ func TestIsolatedToolCallRoundTrip(t *testing.T) {
 		}
 		group.Wait()
 		close(claims)
-		if len(claims) != 1 || claimed.Workspace != "workspace" || claimed.Generation != "generation" || string(claimed.Request) != completionRequest {
+		if len(claims) != 1 || claimed.Ask || claimed.Workspace != "workspace" || claimed.Generation != "generation" || string(claimed.Request) != completionRequest {
 			t.Fatal("claim must preserve exactly one original request")
 		}
 		host := <-claims
@@ -211,4 +211,74 @@ func TestResultConstraints(t *testing.T) {
 			t.Errorf("invalid result accepted: %s", tc.body)
 		}
 	}
+}
+
+func TestAskBindsAuthenticatedHelperModelAndCapability(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := New()
+		const pin = "gpt-6.2-astra"
+		b.Claim(confirmed, "legacy")
+		if b.AskAvailable("workspace") || !b.Available("workspace") {
+			t.Fatal("a draft-only helper advertised Ask")
+		}
+		for _, invalid := range []string{"", Model, "invalid pin"} {
+			// A previously pinned helper can stop offering Ask after a restart.
+			b.ClaimWithAsk(confirmed, "paired", pin)
+			b.ClaimWithAsk(confirmed, "paired", invalid)
+			if b.AskAvailable("workspace") || !b.Available("workspace") {
+				t.Fatalf("invalid pin %q did not withdraw only Ask", invalid)
+			}
+			if _, _, _, err := b.OpenAsk(t.Context(), "workspace", "unavailable"); err == nil {
+				t.Fatalf("opened Ask with pin %q", invalid)
+			}
+		}
+		b.ClaimWithAsk(confirmed, "paired", pin)
+		if !b.AskAvailable("workspace") || b.AskAvailable("other") {
+			t.Fatal("wrong Ask workspace")
+		}
+		model, token, release, err := b.OpenAsk(t.Context(), "workspace", "question")
+		if err != nil || model != pin {
+			t.Fatalf("model %q, err %v", model, err)
+		}
+		defer release()
+		if w := perform(t.Context(), b, token, completionRequest); w.Code != http.StatusBadRequest {
+			t.Fatal("a pinned capability accepted the default model")
+		}
+		native := strings.Replace(completionRequest, Model, pin, 1)
+		response := make(chan *httptest.ResponseRecorder, 1)
+		go func() { response <- perform(t.Context(), b, token, native) }()
+		synctest.Wait()
+		if _, ok := b.Claim(confirmed, "legacy"); ok {
+			t.Fatal("an older helper received an Ask transcript")
+		}
+		if _, ok := b.ClaimWithAsk(confirmed, "alias", Model); ok {
+			t.Fatal("an unpinned helper received an Ask transcript")
+		}
+		if _, ok := b.ClaimWithAsk(confirmed, "different", "another-model"); ok || b.AskAvailable("workspace") {
+			t.Fatal("conflicting model selections must not choose for the user")
+		}
+		if _, ok := b.ClaimWithAsk([]string{"other"}, "outside", pin); ok {
+			t.Fatal("a different workspace received the call")
+		}
+		j, claimed := b.ClaimWithAsk(confirmed, "paired", pin)
+		if !claimed || !j.Ask || j.Generation != "question" || string(j.Request) != native {
+			t.Fatal("expected the original request on the pinned helper")
+		}
+		now := result(t, toolResult)
+		if err := b.Finish(confirmed, "paired", j.ID, now); err != nil {
+			t.Fatal(err)
+		}
+		w := <-response
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"model":"gpt-6.2-astra"`) {
+			t.Fatal("the native inference response lost its model")
+		}
+		release()
+		if w := perform(t.Context(), b, token, native); w.Code != http.StatusUnauthorized {
+			t.Fatal("completed Ask capability remained usable")
+		}
+		time.Sleep(helperFreshness + time.Second)
+		if b.AskAvailable("workspace") {
+			t.Fatal("stale Ask helper was advertised")
+		}
+	})
 }

@@ -201,6 +201,41 @@ func TestFoundryQuestionCreate(t *testing.T) {
 func TestFoundryQuestionClaim(t *testing.T) {
 	ctx := context.Background()
 
+	t.Run("a paired question keeps its runtime through retries without reserving or charging API dollars", func(t *testing.T) {
+		f := newQuestionFixture(t, "QA")
+		token, user := "ask-paired", id26("owner")
+		q := &model.FoundryQuestion{
+			ID: f.id(1), WorkspaceID: f.workspaceID, OntologyID: f.ontologyID, LoadID: id26("FL-QA"), VersionID: id26("FV-QA"),
+			ThreadID: f.id(1), Question: "Which entries explain this?", AskRuntime: "codex", AskedByUserID: &user, ClientToken: &token, MaxUSDMicros: questionCap,
+		}
+		limits := f.limits()
+		limits.CapMicros = 1
+		require.NoError(t, f.db.CreateFoundryQuestion(ctx, q, limits))
+		byToken, err := f.db.GetFoundryQuestionByClientToken(ctx, f.ontologyID, token)
+		require.NoError(t, err)
+		require.Equal(t, "codex", byToken.AskRuntime)
+		page, _, err := f.db.ListFoundryQuestions(ctx, f.ontologyID, "", "", 10, nil)
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		require.Equal(t, "codex", page[0].AskRuntime)
+		for _, worker := range []string{"w1", "w2"} {
+			got, err := f.db.ClaimFoundryQuestion(ctx, worker, f.claim(limits))
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			require.Equal(t, "codex", got.AskRuntime)
+			require.Zero(t, got.ReservedMicros)
+			require.Zero(t, got.Spend.USDMicros)
+			require.EqualValues(t, questionCap, got.MaxUSDMicros)
+			_, err = testDB.Exec(`UPDATE foundry_questions SET lease_until=NOW(6)-INTERVAL 1 SECOND WHERE id=?`, q.ID)
+			require.NoError(t, err)
+		}
+		cancelled, err := f.db.CancelFoundryQuestion(ctx, f.ontologyID, q.ID)
+		require.NoError(t, err)
+		require.Equal(t, "codex", cancelled.AskRuntime)
+		require.Zero(t, cancelled.Spend.USDMicros)
+		require.Zero(t, cancelled.ReservedMicros)
+	})
+
 	// Two $0.50 reservations fill a $1 month; the third waits, behind
 	// questions after it, until a settle frees enough.
 	t.Run("reserves the cap and holds back what the month's reservations can't fit", func(t *testing.T) {

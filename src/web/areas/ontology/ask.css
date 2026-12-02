@@ -192,6 +192,9 @@
   font: inherit;
   font-size: var(--hf-text-base);
 }
+.ak-model {
+  justify-self: start;
+}
 /* Positioned, so absolutely placed descendants (screen reader text) stay
    inside the scroller instead of stretching the page. */
 .ak-scroll {

@@ -322,12 +322,8 @@ func (s *Service) requireDraftRuntime(ctx context.Context, ws, runtime string) e
 	if err != nil {
 		return err
 	}
-	setting, err := hosts.AgentRuntime(ctx, ws)
-	if err != nil {
-		return status.Errorf(codes.Internal, "read Codex consent: %v", err)
-	}
-	if setting.CodexConfirmedAt == nil {
-		return foundryPrecondition(ws, "FOUNDRY_AGENT_CODEX_UNCONFIRMED", "confirm Codex in Settings › AI models before drafting with ChatGPT")
+	if err := requireCodexConsent(ctx, ws, hosts); err != nil {
+		return err
 	}
 	if s.deps.CodexDraftAvailable == nil || !s.deps.CodexDraftAvailable(ws) {
 		return foundryPrecondition(ws, "FOUNDRY_CODEX_DRAFT_UNAVAILABLE", "start a paired helper that supports ontology generation and is signed in to ChatGPT")

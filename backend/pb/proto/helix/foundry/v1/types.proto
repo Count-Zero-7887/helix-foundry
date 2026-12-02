@@ -1700,6 +1700,9 @@ message FoundryQuestion {
   int64 reserved_micros = 17;
   // The day it is answered as of, YYYY-MM-DD; empty for when it was asked.
   string valid_at = 18;
+  // The selected runtime: empty for the workspace provider, "codex" for
+  // the local owner's paired ChatGPT helper.
+  string ask_runtime = 19;
 }
 
 // FoundryQuestionBudget is a workspace's questions budget this calendar
@@ -2894,6 +2897,8 @@ message FoundryAgentRuntime {
   FoundryAgentGrokLogin grok_login = 8;
   // An online paired helper can currently draft ontologies on this owner's ChatGPT plan.
   bool codex_draft_available = 9;
+  // An online paired helper can currently answer questions on this owner's ChatGPT plan.
+  bool codex_ask_available = 10;
 }
 
 // FoundryAgentGrokLogin is a device-code sign-in the helper started for the

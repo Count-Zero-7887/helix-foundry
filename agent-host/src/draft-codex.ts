@@ -156,6 +156,7 @@ export async function runDraft(
   env: NodeJS.ProcessEnv,
   request: DraftRequest,
   stop: AbortSignal,
+  ask = false,
 ): Promise<DraftResult> {
   const signal = AbortSignal.any([stop, AbortSignal.timeout(300_000)]);
   const dir = await mkdtemp(join(tmpdir(), "foundry-draft-"));
@@ -169,7 +170,8 @@ export async function runDraft(
   signal.addEventListener("abort", abort, { once: true });
   let running = false;
   try {
-    const message = draftMessage(request);
+    const model = env.FOUNDRY_DRAFT_MODEL;
+    const message = draftMessage(request, model, ask);
     signal.throwIfAborted();
     // Empty TOML tables merge with personal configuration. Discover server
     // names before creating any thread, then individually override each one.
@@ -206,7 +208,6 @@ export async function runDraft(
     );
     if (account.state !== "signed_in" || !account.subscription)
       return { error: "unavailable" };
-    const model = env.FOUNDRY_DRAFT_MODEL;
     const thread = await openDraftThread(
       server,
       dir,

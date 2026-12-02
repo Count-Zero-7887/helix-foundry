@@ -21,6 +21,7 @@ type runtimeBackend struct {
 	methods   []string
 	updated   *foundryv1.UpdateFoundryAgentRuntimeRequest
 	confirmed bool
+	askReady  bool
 }
 
 var seen = time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
@@ -36,6 +37,8 @@ func (b *runtimeBackend) GetFoundryAgentRuntime(context.Context, *foundryv1.GetF
 			{Id: "host-2", Name: "New laptop", Runtimes: []string{"claude_code"}}}}
 	if b.confirmed {
 		out.CodexConfirmedAt = timestamppb.New(seen)
+		out.CodexDraftAvailable = true
+		out.CodexAskAvailable = b.askReady
 	}
 	return &foundryv1.FoundryAgentRuntimeResponse{Runtime: out}, nil
 }
@@ -105,7 +108,9 @@ func TestTheAssistantsRuntimeIsALocalInstallsOnly(t *testing.T) {
 
 func TestGetAssistantRuntime(t *testing.T) {
 	b := &runtimeBackend{}
-	out := callTool(t, connect(t, runtimeService(b, true), reader()), toolFoundryGetAssistantRuntime, `{"workspace_id":"workspace-1"}`)
+	session := connect(t, runtimeService(b, true), reader())
+	const input = `{"workspace_id":"workspace-1"}`
+	out := callTool(t, session, toolFoundryGetAssistantRuntime, input)
 	assert.Equal(t, "api", out["runtime"])
 	assert.Equal(t, []any{"claude_code"}, out["online"])
 	assert.Equal(t, "http://localhost:3000/settings/ai?workspace=workspace-1", out["settings_url"])
@@ -119,6 +124,13 @@ func TestGetAssistantRuntime(t *testing.T) {
 			map[string]any{"runtime": "codex", "state": "signed_in", "subscription": "plus", "version": "0.150.0", "outdated": true}}}, hosts[0])
 	assert.Equal(t, map[string]any{"id": "host-2", "name": "New laptop", "runtimes": []any{"claude_code"}, "online": false, "accounts": []any{}}, hosts[1],
 		"a helper never seen has no last_seen_at")
+	b.confirmed = true
+	out = callTool(t, session, toolFoundryGetAssistantRuntime, input)
+	assert.Equal(t, true, out["codex_draft_available"])
+	assert.Equal(t, false, out["codex_ask_available"])
+	b.askReady = true
+	out = callTool(t, session, toolFoundryGetAssistantRuntime, input)
+	assert.Equal(t, true, out["codex_ask_available"])
 }
 
 func TestTheRuntimesOperationsAreConfirmed(t *testing.T) {

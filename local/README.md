@@ -378,6 +378,8 @@ A local installation allows 50 tables per generation by default. To support a la
 
 ## Ask over HTTP
 
+In a local workspace, open **Explore → Ask the graph** to question the selected load. Each question starts on **Workspace default**. Choose **ChatGPT via paired helper** to send that question, its thread context and retrieved graph evidence through the owner’s paired ChatGPT subscription. Foundry executes the reads and records the answer and citations. The selector is available when the owner has confirmed Codex in Settings and an Ask-capable helper is online. [Choose the paired subscription model](../agent-host/README.md#ontology-drafts-and-ask-with-chatgpt)
+
 Use `POST http://localhost:8081/v1/ontologies/<ontology-id>/ask` with the same bearer, `Content-Type: application/json`, an `Idempotency-Key` of at most 64 bytes of UTF-8, compared exactly, and `{"question":"What is in the data?"}`. The ontology must have a ready or partial current load and an AI provider configured.
 
 A request waits up to 25 seconds. A terminal question returns 200; a pending question returns 202 and a relative `Location`. GET that location with the same bearer until `done` is true. Inspect `status`, including `cannot_answer`, `failed` and `cancelled`. Reuse the idempotency key after a lost POST response; it returns the original question and load. Disconnecting stops the wait, not the durable question.

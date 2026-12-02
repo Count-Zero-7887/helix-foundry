@@ -44,6 +44,18 @@ func (s *Service) agentHosts(ctx context.Context, workspaceID string) (foundryag
 	return s.deps.AgentHosts, nil
 }
 
+// requireCodexConsent checks the workspace owner's recorded subscription opt-in.
+func requireCodexConsent(ctx context.Context, workspaceID string, hosts foundryagent.HostRegistry) error {
+	setting, err := hosts.AgentRuntime(ctx, workspaceID)
+	if err != nil {
+		return status.Errorf(codes.Internal, "read Codex consent: %v", err)
+	}
+	if setting.CodexConfirmedAt == nil {
+		return foundryPrecondition(workspaceID, "FOUNDRY_AGENT_CODEX_UNCONFIRMED", "confirm Codex in Settings › AI models before using the paired ChatGPT helper")
+	}
+	return nil
+}
+
 func (s *Service) GetFoundryAgentRuntime(ctx context.Context, req *foundryv1.GetFoundryAgentRuntimeRequest) (*foundryv1.FoundryAgentRuntimeResponse, error) {
 	hosts, err := s.agentHosts(ctx, req.GetWorkspaceId())
 	if err != nil {
@@ -119,6 +131,7 @@ func (s *Service) agentRuntimeResponse(ctx context.Context, hosts foundryagent.H
 	if setting.CodexConfirmedAt != nil {
 		out.CodexConfirmedAt = timestamppb.New(*setting.CodexConfirmedAt)
 		out.CodexDraftAvailable = s.deps.CodexDraftAvailable != nil && s.deps.CodexDraftAvailable(workspaceID)
+		out.CodexAskAvailable = s.deps.CodexAskAvailable != nil && s.deps.CodexAskAvailable(workspaceID)
 	}
 	if login, ok, err := hosts.ActiveGrokLogin(ctx, workspaceID); err != nil {
 		return nil, status.Errorf(codes.Internal, "read the Grok sign-in: %v", err)

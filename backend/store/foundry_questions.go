@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const foundryQuestionColumns = `id, workspace_id, ontology_id, load_id, version_id, thread_id, question, focus, as_of, status, result, error,
+const foundryQuestionColumns = `id, workspace_id, ontology_id, load_id, version_id, thread_id, question, ask_runtime, focus, as_of, status, result, error,
        client_token, lease_owner, lease_until, attempts, next_attempt_at, max_usd_micros, reserved_micros, usd_micros,
        input_tokens, output_tokens, last_seq, asked_by_user_id, created_at, started_at, finished_at,
        (SELECT CONCAT(g.principal_kind, ' ', g.principal_id) FROM foundry_question_grantees g WHERE g.question_id = foundry_questions.id),
@@ -47,6 +47,8 @@ func (s *mysqlDB) CreateFoundryQuestion(ctx context.Context, q *model.FoundryQue
 		return fmt.Errorf("foundry question is missing an id")
 	case strings.TrimSpace(q.Question) == "" || q.MaxUSDMicros <= 0:
 		return fmt.Errorf("foundry question %s has no question or cap", q.ID)
+	case q.AskRuntime != "" && (q.AskRuntime != "codex" || q.AskedByUserID == nil || *q.AskedByUserID == "" || q.Grantee != nil):
+		return fmt.Errorf("invalid helper runtime or principal for foundry question %s", q.ID)
 	case limits.PerHour < 1 || limits.CapMicros <= 0 || q.Grantee != nil && (limits.GranteePerHour < 1 || limits.GranteeCapMicros <= 0):
 		return fmt.Errorf("foundry question limits must be positive")
 	}
@@ -69,9 +71,9 @@ func (s *mysqlDB) CreateFoundryQuestion(ctx context.Context, q *model.FoundryQue
 			return model.FoundryQuestionRefusal{Reason: "too many questions have been asked here in the last hour; try again later"}
 		case lastHour >= limits.PerHour:
 			return model.FoundryQuestionRefusal{Reason: fmt.Sprintf("the workspace has asked %d questions in the last hour; try again later", lastHour)}
-		case settled+q.MaxUSDMicros > limits.CapMicros && q.Grantee != nil:
+		case settled+q.AttemptReservationMicros() > limits.CapMicros && q.Grantee != nil:
 			return model.FoundryQuestionRefusal{Budget: true, Reason: "this workspace's questions are used up for the month"}
-		case settled+q.MaxUSDMicros > limits.CapMicros:
+		case settled+q.AttemptReservationMicros() > limits.CapMicros:
 			return model.FoundryQuestionRefusal{Budget: true,
 				Reason: fmt.Sprintf("the workspace has spent this month's $%.2f of questions", float64(limits.CapMicros)/1e6)}
 		}
@@ -97,9 +99,9 @@ WHERE g.principal_kind=? AND g.principal_id=? AND q.workspace_id=?`,
 			}
 		}
 		_, err := tx.db.ExecContext(ctx, `INSERT INTO foundry_questions
-  (id, workspace_id, ontology_id, load_id, version_id, thread_id, question, focus, as_of, status, client_token, max_usd_micros, asked_by_user_id)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`,
-			q.ID, q.WorkspaceID, q.OntologyID, q.LoadID, q.VersionID, q.ThreadID, q.Question, nullJSON(q.Focus), nullDay(q.ValidAt),
+  (id, workspace_id, ontology_id, load_id, version_id, thread_id, question, ask_runtime, focus, as_of, status, client_token, max_usd_micros, asked_by_user_id)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`,
+			q.ID, q.WorkspaceID, q.OntologyID, q.LoadID, q.VersionID, q.ThreadID, q.Question, q.AskRuntime, nullJSON(q.Focus), nullDay(q.ValidAt),
 			q.ClientToken, q.MaxUSDMicros, q.AskedByUserID)
 		if isDuplicateKey(err) {
 			return ErrConflict
@@ -346,7 +348,8 @@ FROM foundry_questions WHERE workspace_id=? AND id<>? AND (status='running' OR c
 				l.Since.UTC(), l.Since.UTC(), q.WorkspaceID, q.ID, l.Since.UTC()).Scan(&running, &settled, &reserved); err != nil {
 				return err
 			}
-			own := q.Spend.USDMicros + q.ReservedMicros + q.MaxUSDMicros
+			reserve := q.AttemptReservationMicros()
+			own := q.Spend.USDMicros + q.ReservedMicros + reserve
 			switch {
 			case settled+own > l.CapMicros:
 				return tx.endFoundryQuestion(ctx, q.ID, model.FoundryQuestionFailed,
@@ -361,8 +364,8 @@ WHERE id=?`, claim.Defer.Microseconds(), q.ID)
 			leaseUntil := time.Now().UTC().Add(claim.Lease)
 			if _, err := tx.db.ExecContext(ctx, `UPDATE foundry_questions
 SET status='running', attempts=attempts+1, lease_owner=?, lease_until=?, usd_micros=usd_micros+reserved_micros,
-    reserved_micros=max_usd_micros, charged_at=NOW(6), started_at=COALESCE(started_at, NOW(6))
-WHERE id=?`, workerID, leaseUntil, q.ID); err != nil {
+    reserved_micros=?, charged_at=NOW(6), started_at=COALESCE(started_at, NOW(6))
+WHERE id=?`, workerID, leaseUntil, reserve, q.ID); err != nil {
 				return err
 			}
 			claimed, err = scanFoundryQuestion(tx.db.QueryRowContext(ctx, "SELECT "+foundryQuestionColumns+` FROM foundry_questions WHERE id=?`, q.ID))
@@ -516,7 +519,7 @@ func scanFoundryQuestion(scanner rowScanner) (*model.FoundryQuestion, error) {
 	var focus, result, errText, clientToken, leaseOwner, askedBy, grantee, seen, seenItems sql.NullString
 	var validAt, leaseUntil, startedAt, finishedAt sql.NullTime
 	spend := &q.Spend
-	if err := scanner.Scan(&q.ID, &q.WorkspaceID, &q.OntologyID, &q.LoadID, &q.VersionID, &q.ThreadID, &q.Question, &focus, &validAt, &status,
+	if err := scanner.Scan(&q.ID, &q.WorkspaceID, &q.OntologyID, &q.LoadID, &q.VersionID, &q.ThreadID, &q.Question, &q.AskRuntime, &focus, &validAt, &status,
 		&result, &errText, &clientToken, &leaseOwner, &leaseUntil, &q.Attempts, &q.NextAttemptAt, &q.MaxUSDMicros,
 		&q.ReservedMicros, &spend.USDMicros, &spend.InputTokens, &spend.OutputTokens, &q.LastSeq, &askedBy, &q.CreatedAt,
 		&startedAt, &finishedAt, &grantee, &seen, &seenItems,
